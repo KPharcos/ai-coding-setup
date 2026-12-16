@@ -437,6 +437,12 @@ need=()
 for c in curl git python3 zstd; do
   if have "$c"; then ok "$c"; else warn "$c missing"; need+=("$c"); fi
 done
+# Node.js from nvm needs libatomic, which minimal installs lack (Arch ships it in gcc-libs)
+if grep -q 'libatomic\.so\.1' <<<"$(PATH="$PATH:/sbin:/usr/sbin" ldconfig -p 2>/dev/null)"; then ok "libatomic"
+else
+  warn "libatomic missing"
+  case "$PKG" in apt-get|zypper) need+=(libatomic1) ;; dnf) need+=(libatomic) ;; esac
+fi
 if [ "$WITH_COLIBRI" -eq 1 ] && ! have gcc; then
   case "$PKG" in apt-get) need+=(build-essential) ;; pacman) need+=(base-devel) ;; *) need+=(gcc make) ;; esac
 fi
@@ -453,7 +459,7 @@ export PATH="$BIN_DIR:$PATH"
 # ---------------------------------------------------------------- Node.js ---
 NODE_MIN=22; [ "$WORKFLOW" = "gsd" ] && NODE_MIN=24  # GSD needs Node 24+
 step "Node.js ($NODE_MIN+ needed by $WF_NAME and review-report)"
-node_major() { node -v 2>/dev/null | sed 's/^v//; s/\..*//'; }
+node_major() { local m; m=$(node -v 2>/dev/null | sed 's/^v//; s/\..*//'); echo "${m:-0}"; }
 NODE_MAJOR=$(node_major 2>/dev/null || true)
 if [ -z "$NODE_MAJOR" ] || [ "$NODE_MAJOR" -lt "$NODE_MIN" ]; then
   info "Installing Node.js LTS with nvm (user level, no sudo)"
@@ -469,7 +475,7 @@ if [ -z "$NODE_MAJOR" ] || [ "$NODE_MAJOR" -lt "$NODE_MIN" ]; then
   set -eu
 fi
 have node || die "Node.js install failed."
-[ "$(node_major)" -ge "$NODE_MIN" ] || die "Node.js $NODE_MIN+ needed, found $(node -v)."
+[ "$(node_major)" -ge "$NODE_MIN" ] || die "Node.js $NODE_MIN+ needed. node -v says: $(node -v 2>&1 | head -1)"
 ok "Node.js $(node -v), npm $(npm -v)"
 
 # ------------------------------------------------------------------- Ollama ---
@@ -479,7 +485,7 @@ if ! have ollama; then
   curl -fsSL https://ollama.com/install.sh | sh
 fi
 have ollama || die "Ollama install failed."
-ok "$(ollama --version 2>/dev/null | tail -1)"
+ok "Ollama $(ollama --version 2>&1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | tail -1)"
 
 # Speed tuning: flash attention + 8-bit KV cache (half the context memory), keep the model
 # loaded between requests (no reload pauses), one request slot (all memory for one context).
