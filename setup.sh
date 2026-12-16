@@ -2,7 +2,8 @@
 # =============================================================================
 #  Local AI coding setup (Linux)
 #  Ollama + auto-selected local model + Claude Code and/or OpenCode
-#  + Context7 MCP + BMAD Method + Cartographer + review-report (+ colibri)
+#  + caveman/ponytail + BMAD Method or GSD + Context7 MCP
+#  + Cartographer + review-report (+ colibri)
 #
 #  Usage:
 #    bash setup.sh                 # interactive
@@ -12,8 +13,10 @@
 #  Options:
 #    -y, --yes                 accept all defaults (non-interactive)
 #    --agent claude|opencode|both
+#    --style caveman|ponytail|both|none   agent style (default caveman)
+#    --workflow bmad|gsd       project workflow (default bmad)
 #    --model <ollama-tag>      skip auto selection, use this model
-#    --project <dir>           install BMAD into this project (repeatable)
+#    --project <dir>           install the workflow into this project (repeatable)
 #    --context7-key <key>      Context7 API key (optional, higher rate limits)
 #    --no-extras               skip Cartographer and review-report
 #    --colibri                 also install colibri (experimental)
@@ -23,12 +26,13 @@
 # =============================================================================
 set -euo pipefail
 
-SCRIPT_VERSION="1.2.0"
+SCRIPT_VERSION="1.3.0"
 MODEL_ALIAS="local-coder"
 MIN_TPS=10        # below this many output tokens/s the setup switches to a faster model
 MIN_CTX=32768     # smallest context BMAD works with
 OLLAMA_URL="http://127.0.0.1:11434"
 CONTEXT7_URL="https://mcp.context7.com/mcp"
+CAVEMAN_REF="v5.1.0"  # shortcut: caveman pinned to a release tag, bump it to upgrade
 DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/ai-coding-setup"
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/ai-coding-setup"
 BIN_DIR="$HOME/.local/bin"
@@ -37,15 +41,17 @@ OC_SKILLS="${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills"
 CLAUDE_SETTINGS="$HOME/.claude/settings.json"
 
 # --------------------------------------------------------------- arguments ---
-ASSUME_YES=0; DRY_RUN=0; AGENT=""; MODEL_OVERRIDE=""; C7_KEY=""; C7_KEY_SET=0
+ASSUME_YES=0; DRY_RUN=0; AGENT=""; STYLE=""; WORKFLOW=""; MODEL_OVERRIDE=""; C7_KEY=""; C7_KEY_SET=0
 WITH_EXTRAS=1; WITH_COLIBRI=""; SIMULATE=""; PROJECTS=()
 
-usage() { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0; }
+usage() { sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 0; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
     -y|--yes) ASSUME_YES=1 ;;
     --agent) AGENT="${2:-}"; shift ;;
+    --style) STYLE="${2:-}"; shift ;;
+    --workflow) WORKFLOW="${2:-}"; shift ;;
     --model) MODEL_OVERRIDE="${2:-}"; shift ;;
     --project) PROJECTS+=("${2:-}"); shift ;;
     --context7-key) C7_KEY="${2:-}"; C7_KEY_SET=1; shift ;;
@@ -323,7 +329,7 @@ MODEL_THINK=$(think_of "$MODEL_TAG")
 [[ "$MODEL_TAG" == granite4:*-h ]] && MODEL_CTX=65536
 WEAK=$(weak_of)
 ok "Model: $MODEL_TAG  (context ${MODEL_CTX} tokens, thinking: $MODEL_THINK, served as '$MODEL_ALIAS')"
-[ "$WEAK" -eq 1 ] && warn "Weak-machine mode: use OpenCode and BMAD Quick Flow (Claude Code wants 64k+ context)."
+[ "$WEAK" -eq 1 ] && warn "Weak-machine mode: use OpenCode and a light workflow like BMAD Quick Flow (Claude Code wants 64k+ context)."
 
 if [ "$DRY_RUN" -eq 1 ]; then
   info "Dry run: nothing was installed."
@@ -344,6 +350,24 @@ USE_CLAUDE=0; USE_OC=0
 [ "$AGENT" != "opencode" ] && USE_CLAUDE=1
 [ "$AGENT" != "claude" ] && USE_OC=1
 
+# Defaults are the lightest: caveman cuts output tokens (the slow part on a local model),
+# BMAD runs step by step (GSD's parallel subagents queue up on Ollama's single slot).
+if [ -z "$STYLE" ]; then
+  info "Agent style: 1) caveman (short replies, fewer tokens)   2) ponytail (smallest code change)   3) both   4) none"
+  ask a "Choose" 1
+  case "$a" in 2) STYLE=ponytail ;; 3) STYLE=both ;; 4) STYLE=none ;; *) STYLE=caveman ;; esac
+fi
+case "$STYLE" in caveman|ponytail|both|none) ;; *) die "--style must be caveman, ponytail, both or none" ;; esac
+
+if [ -z "$WORKFLOW" ]; then
+  info "Workflow: 1) BMAD Method (step by step, light)   2) GSD - Get Shit Done (parallel subagents, heavier)"
+  ask a "Choose" 1
+  case "$a" in 2) WORKFLOW=gsd ;; *) WORKFLOW=bmad ;; esac
+fi
+case "$WORKFLOW" in bmad) WF_NAME="BMAD" ;; gsd) WF_NAME="GSD" ;; *) die "--workflow must be bmad or gsd" ;; esac
+INIT_CMD="$WORKFLOW-init"
+[ "$WORKFLOW" = "gsd" ] && [ "$WEAK" -eq 1 ] && warn "GSD runs parallel subagents with big contexts; on this machine BMAD Quick Flow is faster."
+
 CLAUDE_DEFAULT_LOCAL=0
 if [ "$USE_CLAUDE" -eq 1 ]; then
   info "Claude Code: 'claude-local' always uses the local model; plain 'claude' keeps your Anthropic login."
@@ -359,13 +383,15 @@ if [ "$WITH_EXTRAS" -eq 1 ]; then
   ask_yn "Install Cartographer (codebase map) and review-report (HTML diff walkthrough)?" y || WITH_EXTRAS=0
 fi
 
-DEF_NAME=$(git config --global user.name 2>/dev/null || true); [ -z "$DEF_NAME" ] && DEF_NAME="${USER:-developer}"
-ask BMAD_USER "Your name for BMAD agents" "$DEF_NAME"
-ask BMAD_LANG "Language the BMAD agents talk in" "English"
-ask BMAD_DOC_LANG "Language of BMAD documents (PRD, stories...)" "English"
+if [ "$WORKFLOW" = "bmad" ]; then
+  DEF_NAME=$(git config --global user.name 2>/dev/null || true); [ -z "$DEF_NAME" ] && DEF_NAME="${USER:-developer}"
+  ask BMAD_USER "Your name for BMAD agents" "$DEF_NAME"
+  ask BMAD_LANG "Language the BMAD agents talk in" "English"
+  ask BMAD_DOC_LANG "Language of BMAD documents (PRD, stories...)" "English"
+fi
 
 if [ "${#PROJECTS[@]}" -eq 0 ] && [ "$TTY_OK" -eq 1 ]; then
-  info "BMAD is installed per project. You can also do it later with: bmad-init <dir>"
+  info "$WF_NAME is installed per project. You can also do it later with: $INIT_CMD <dir>"
   while true; do
     ask p "Project folder to set up now (Enter = done)" ""
     [ -z "$p" ] && break
@@ -414,10 +440,11 @@ have python3 || warn "python3 still missing; Cartographer needs uv or python3."
 export PATH="$BIN_DIR:$PATH"
 
 # ---------------------------------------------------------------- Node.js ---
-step "Node.js (22+ needed by BMAD and review-report)"
+NODE_MIN=22; [ "$WORKFLOW" = "gsd" ] && NODE_MIN=24  # GSD needs Node 24+
+step "Node.js ($NODE_MIN+ needed by $WF_NAME and review-report)"
 node_major() { node -v 2>/dev/null | sed 's/^v//; s/\..*//'; }
 NODE_MAJOR=$(node_major 2>/dev/null || true)
-if [ -z "$NODE_MAJOR" ] || [ "$NODE_MAJOR" -lt 22 ]; then
+if [ -z "$NODE_MAJOR" ] || [ "$NODE_MAJOR" -lt "$NODE_MIN" ]; then
   info "Installing Node.js LTS with nvm (user level, no sudo)"
   export NVM_DIR="$HOME/.nvm"
   if [ ! -s "$NVM_DIR/nvm.sh" ]; then
@@ -431,7 +458,7 @@ if [ -z "$NODE_MAJOR" ] || [ "$NODE_MAJOR" -lt 22 ]; then
   set -eu
 fi
 have node || die "Node.js install failed."
-[ "$(node_major)" -ge 22 ] || die "Node.js 22+ needed, found $(node -v)."
+[ "$(node_major)" -ge "$NODE_MIN" ] || die "Node.js $NODE_MIN+ needed, found $(node -v)."
 ok "Node.js $(node -v), npm $(npm -v)"
 
 # ------------------------------------------------------------------- Ollama ---
@@ -566,10 +593,10 @@ while true; do
   fi
   OLD_TAG=""
 
-  step "BMAD compatibility and speed check"
+  step "$WF_NAME compatibility and speed check"
   run_bench || break
-  if [ "$TOOLS" = "1" ]; then ok "Tool calling works (BMAD compatible)"
-  else warn "Model did not call the tool. BMAD workflows will break; pick another model (rerun with --model)."; fi
+  if [ "$TOOLS" = "1" ]; then ok "Tool calling works ($WF_NAME compatible)"
+  else warn "Model did not call the tool. $WF_NAME workflows will break; pick another model (rerun with --model)."; fi
   ok "Speed: $TPS tokens/s output, $PPS tokens/s prompt reading"
   [ -n "$VRAM_PCT" ] && info "${VRAM_PCT}% of the loaded model is on the GPU"
   if [ "$GPU_KIND" != "cpu" ] && [ "$VRAM_PCT" = "0" ]; then
@@ -672,6 +699,20 @@ if (e.MODE === 'opencode') {
   delete c.permissions;
   c.permission = perm;
   save(e.CFG_FILE, c);
+} else if (e.MODE === 'oc-plugin') {
+  // V1 "plugin" key: OpenCode V2 reads it too (merged into its "plugins" list). REMOVE=1 takes it out.
+  if (!e.REMOVE || fs.existsSync(e.CFG_FILE)) {
+    const c = load(e.CFG_FILE);
+    c.plugin = (Array.isArray(c.plugin) ? c.plugin : []).filter(x => x !== e.PLUGIN);
+    if (!e.REMOVE) c.plugin.push(e.PLUGIN);
+    if (!c.plugin.length) delete c.plugin;
+    save(e.CFG_FILE, c);
+  }
+} else if (e.MODE === 'json-defaults') {
+  // Sets keys from DEFAULTS (JSON) only where the file does not have them yet: the user's own values win.
+  const c = load(e.CFG_FILE), d = JSON.parse(e.DEFAULTS);
+  for (const k of Object.keys(d)) if (c[k] === undefined) c[k] = d[k];
+  save(e.CFG_FILE, c);
 } else if (e.MODE === 'claude') {
   const c = load(e.CFG_FILE);
   const a = e.MODEL_ALIAS;
@@ -760,6 +801,60 @@ if [ "$USE_OC" -eq 1 ]; then
   ok "Configured $OC_CONFIG (Ollama provider, default model, Context7, all permissions, Code Mode off)"
 fi
 
+# -------------------------------------------------------------- agent style ---
+plugin_install() {  # Claude Code plugin from a GitHub marketplace: repo marketplace plugin
+  claude plugin marketplace add "$1" >/dev/null 2>&1 || true
+  claude plugin install --yes "$3@$2" >/dev/null 2>&1 || claude plugin install "$3@$2" >/dev/null 2>&1
+}
+style_on() { [ "$STYLE" = "$1" ] || [ "$STYLE" = "both" ]; }
+# Remove style plugins an earlier run installed that are no longer picked.
+# Only what this setup installed (listed in style.conf); plugins you added yourself stay.
+STYLE_STATE="$CONF_DIR/style.conf"
+STYLE_WANT=""
+for s in caveman ponytail; do
+  style_on "$s" || continue
+  [ "$USE_CLAUDE" -eq 1 ] && STYLE_WANT="$STYLE_WANT claude:$s"
+  [ "$USE_OC" -eq 1 ] && STYLE_WANT="$STYLE_WANT oc:$s"
+done
+STYLE_OLD=""; [ -f "$STYLE_STATE" ] && STYLE_OLD=$(cat "$STYLE_STATE")
+for e in $STYLE_OLD; do
+  case " $STYLE_WANT " in *" $e "*) continue ;; esac
+  info "Removing $e (no longer picked)"
+  case "$e" in
+    claude:*) { have claude && claude plugin uninstall "${e#claude:}@${e#claude:}" >/dev/null 2>&1; } || warn "Could not remove the ${e#claude:} Claude Code plugin." ;;
+    oc:ponytail) MODE=oc-plugin REMOVE=1 CFG_FILE="$OC_CONFIG" PLUGIN="@dietrichgebert/ponytail" node "$CFG_JS" || warn "Could not remove ponytail from $OC_CONFIG." ;;
+    # caveman's uninstaller cannot be limited to one agent; a Claude Code caveman still picked is reinstalled below.
+    oc:caveman) npm_config_allow_git=root npx -y "github:JuliusBrussee/caveman#$CAVEMAN_REF" -- --uninstall --non-interactive </dev/null >/dev/null 2>&1 \
+      || warn "Could not remove caveman. Run: npx -y github:JuliusBrussee/caveman -- --uninstall" ;;
+  esac
+done
+echo "$STYLE_WANT" >"$STYLE_STATE"
+
+if [ "$STYLE" != "none" ]; then
+  step "Agent style: $STYLE"
+  if style_on caveman; then
+    if [ "$USE_CLAUDE" -eq 1 ]; then
+      plugin_install "JuliusBrussee/caveman#$CAVEMAN_REF" caveman caveman \
+        && ok "Claude Code plugin: caveman" || warn "caveman plugin install failed. In Claude Code run: /plugin marketplace add JuliusBrussee/caveman"
+    fi
+    if [ "$USE_OC" -eq 1 ]; then
+      # Adds a "plugin" entry to opencode.json (backup .bak). npm 12+ needs allow-git for a github: package.
+      npm_config_allow_git=root npx -y "github:JuliusBrussee/caveman#$CAVEMAN_REF" -- --only opencode --non-interactive >/dev/null 2>&1 \
+        && ok "OpenCode plugin: caveman" || warn "caveman for OpenCode failed. Run: npx -y github:JuliusBrussee/caveman -- --only opencode"
+    fi
+  fi
+  if style_on ponytail; then
+    if [ "$USE_CLAUDE" -eq 1 ]; then
+      plugin_install DietrichGebert/ponytail ponytail ponytail \
+        && ok "Claude Code plugin: ponytail" || warn "ponytail plugin install failed. In Claude Code run: /plugin marketplace add DietrichGebert/ponytail"
+    fi
+    if [ "$USE_OC" -eq 1 ]; then
+      MODE=oc-plugin CFG_FILE="$OC_CONFIG" PLUGIN="@dietrichgebert/ponytail" node "$CFG_JS" \
+        && ok "OpenCode plugin: ponytail (in $OC_CONFIG)" || warn "Could not add ponytail to $OC_CONFIG."
+    fi
+  fi
+fi
+
 # --------------------------------------------- Cartographer + review-report ---
 if [ "$WITH_EXTRAS" -eq 1 ]; then
   step "Cartographer + review-report"
@@ -770,10 +865,6 @@ if [ "$WITH_EXTRAS" -eq 1 ]; then
   have uv && ok "uv $(uv --version | awk '{print $2}')" || warn "uv missing; Cartographer falls back to python3 + tiktoken."
 
   if [ "$USE_CLAUDE" -eq 1 ]; then
-    plugin_install() {  # repo marketplace plugin
-      claude plugin marketplace add "$1" >/dev/null 2>&1 || true
-      claude plugin install --yes "$3@$2" >/dev/null 2>&1 || claude plugin install "$3@$2" >/dev/null 2>&1
-    }
     plugin_install kingbootoshi/cartographer cartographer-marketplace cartographer \
       && ok "Claude Code plugin: cartographer" || warn "Cartographer plugin install failed. In Claude Code run: /plugin marketplace add kingbootoshi/cartographer"
     plugin_install Hiveteq/review-report hiveteq review-report \
@@ -786,25 +877,26 @@ if [ "$WITH_EXTRAS" -eq 1 ]; then
     fetch_repo kingbootoshi/cartographer cartographer
     fetch_repo Hiveteq/review-report review-report
     rm -rf "$OC_SKILLS/cartographer" "$OC_SKILLS/review-report"
-    cp -r "$SRC/cartographer/plugins/cartographer/skills/cartographer" "$OC_SKILLS/cartographer"
-    cp -r "$SRC/review-report/skills/review-report" "$OC_SKILLS/review-report"
+    cp -R "$SRC/cartographer/plugins/cartographer/skills/cartographer" "$OC_SKILLS/cartographer"
+    cp -R "$SRC/review-report/skills/review-report" "$OC_SKILLS/review-report"
     ok "OpenCode skills copied to $OC_SKILLS"
   fi
 fi
 
-# --------------------------------------------------------------------- BMAD ---
-step "BMAD Method"
-BMAD_TOOLS=""
-[ "$USE_CLAUDE" -eq 1 ] && BMAD_TOOLS="claude-code"
-[ "$USE_OC" -eq 1 ] && BMAD_TOOLS="${BMAD_TOOLS:+$BMAD_TOOLS,}opencode"
-{
-  printf 'BMAD_TOOLS=%q\n' "$BMAD_TOOLS"
-  printf 'BMAD_USER=%q\n' "$BMAD_USER"
-  printf 'BMAD_LANG=%q\n' "$BMAD_LANG"
-  printf 'BMAD_DOC_LANG=%q\n' "$BMAD_DOC_LANG"
-} >"$CONF_DIR/bmad.conf"
+# ---------------------------------------------------------------- workflow ---
+step "$WF_NAME"
+if [ "$WORKFLOW" = "bmad" ]; then
+  BMAD_TOOLS=""
+  [ "$USE_CLAUDE" -eq 1 ] && BMAD_TOOLS="claude-code"
+  [ "$USE_OC" -eq 1 ] && BMAD_TOOLS="${BMAD_TOOLS:+$BMAD_TOOLS,}opencode"
+  {
+    printf 'BMAD_TOOLS=%q\n' "$BMAD_TOOLS"
+    printf 'BMAD_USER=%q\n' "$BMAD_USER"
+    printf 'BMAD_LANG=%q\n' "$BMAD_LANG"
+    printf 'BMAD_DOC_LANG=%q\n' "$BMAD_DOC_LANG"
+  } >"$CONF_DIR/bmad.conf"
 
-cat >"$BIN_DIR/bmad-init" <<'EOF'
+  cat >"$BIN_DIR/bmad-init" <<'EOF'
 #!/usr/bin/env bash
 # Install or update BMAD Method (bmm module) in a project. Usage: bmad-init [dir]
 set -euo pipefail
@@ -819,13 +911,38 @@ npx -y bmad-method@latest install --directory "$DIR" --modules bmm \
   --document-output-language "${BMAD_DOC_LANG:-English}" --yes
 echo "Done. Start your agent in $DIR and ask for: bmad-help"
 EOF
-chmod +x "$BIN_DIR/bmad-init"
-ok "Helper created: bmad-init [dir]"
+else
+  GSD_FLAGS=""
+  [ "$USE_CLAUDE" -eq 1 ] && GSD_FLAGS="--claude"
+  [ "$USE_OC" -eq 1 ] && GSD_FLAGS="${GSD_FLAGS:+$GSD_FLAGS }--opencode"
+  printf 'GSD_FLAGS=%q\n' "$GSD_FLAGS" >"$CONF_DIR/gsd.conf"
+  # Ollama serves one request at a time: run GSD plans one after another, every agent on the session model.
+  # /gsd-new-project offers these saved defaults; keys you set yourself are kept.
+  MODE=json-defaults CFG_FILE="${GSD_HOME:-$HOME}/.gsd/defaults.json" DEFAULTS='{"parallelization":false,"model_profile":"inherit"}' node "$CFG_JS" \
+    && ok "GSD defaults: sequential execution, local model for all agents" || warn "Could not write GSD defaults."
+
+  cat >"$BIN_DIR/gsd-init" <<'EOF'
+#!/usr/bin/env bash
+# Install or update GSD (Get Shit Done) in a project. Usage: gsd-init [dir]
+set -euo pipefail
+CONF="${XDG_CONFIG_HOME:-$HOME/.config}/ai-coding-setup/gsd.conf"
+# shellcheck disable=SC1090
+[ -f "$CONF" ] && . "$CONF"
+DIR="$(cd "${1:-$PWD}" && pwd)"
+echo "GSD -> $DIR (${GSD_FLAGS:---claude})"
+cd "$DIR"
+# shellcheck disable=SC2086  # GSD_FLAGS holds several flags
+npx -y @opengsd/gsd-core@latest ${GSD_FLAGS:---claude} --local </dev/null
+echo "Done. Start your agent in $DIR and run: /gsd-new-project (new) or /gsd-onboard (existing code)"
+EOF
+fi
+chmod +x "$BIN_DIR/$INIT_CMD"
+ok "Helper created: $INIT_CMD [dir]"
 
 for p in "${PROJECTS[@]:-}"; do
   [ -z "$p" ] && continue
-  info "Installing BMAD into $p"
-  "$BIN_DIR/bmad-init" "$p" || warn "BMAD install failed for $p (see log)."
+  info "Installing $WF_NAME into $p"
+  "$BIN_DIR/$INIT_CMD" "$p" || warn "$WF_NAME install failed for $p (see log)."
 done
 
 # ------------------------------------------------------------------ colibri ---
@@ -855,7 +972,7 @@ VERIFY_FAIL=0
 verify() {  # verify "label" command... -> ok or warn, counts failures
   if "${@:2}" >/dev/null 2>&1; then ok "$1"; else warn "$1: FAILED"; VERIFY_FAIL=$((VERIFY_FAIL+1)); fi
 }
-node_ok() { [ "$(node_major)" -ge 22 ]; }
+node_ok() { [ "$(node_major)" -ge "$NODE_MIN" ]; }
 # OpenCode V1 and V2 both load the V1 "permission" object; a V2 "permissions" array breaks V1.
 oc_config_ok() {
   node -e 'const c=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));
@@ -864,7 +981,7 @@ oc_config_ok() {
 gpu_used() { [ "${VRAM_PCT:-0}" -gt 0 ]; }
 verify "curl" have curl
 verify "git" have git
-verify "Node.js 22+" node_ok
+verify "Node.js $NODE_MIN+" node_ok
 verify "npx" have npx
 verify "Ollama server ($OLLAMA_URL)" ollama_up
 verify "Model '$MODEL_ALIAS' ($MODEL_TAG)" ollama show "$MODEL_ALIAS"
@@ -878,7 +995,17 @@ if [ "$USE_OC" -eq 1 ]; then
   verify "OpenCode config (works with V1 and V2)" oc_config_ok
 fi
 [ "$WITH_EXTRAS" -eq 1 ] && verify "uv (Cartographer)" have uv
-verify "bmad-init helper" test -x "$BIN_DIR/bmad-init"
+verify "$INIT_CMD helper" test -x "$BIN_DIR/$INIT_CMD"
+cc_plugin() { grep -q "$1" <<<"$(claude plugin list 2>/dev/null)"; }
+oc_has() { grep -q "$1" "$OC_CONFIG"; }
+if style_on caveman; then
+  [ "$USE_CLAUDE" -eq 1 ] && verify "caveman (Claude Code plugin)" cc_plugin caveman
+  [ "$USE_OC" -eq 1 ] && verify "caveman (OpenCode plugin)" oc_has caveman
+fi
+if style_on ponytail; then
+  [ "$USE_CLAUDE" -eq 1 ] && verify "ponytail (Claude Code plugin)" cc_plugin ponytail
+  [ "$USE_OC" -eq 1 ] && verify "ponytail (OpenCode plugin)" oc_has @dietrichgebert/ponytail
+fi
 if [ "$VERIFY_FAIL" -eq 0 ]; then ok "All checks passed"
 else warn "$VERIFY_FAIL check(s) failed, see above and the log: $LOG_FILE"; fi
 
@@ -887,9 +1014,16 @@ step "Done"
 info "Model     : $MODEL_TAG -> '$MODEL_ALIAS' (context $MODEL_CTX)"
 [ "$USE_CLAUDE" -eq 1 ] && info "Claude Code: run 'claude-local' in a project folder"
 [ "$USE_OC" -eq 1 ]     && info "OpenCode   : run 'opencode' in a project folder"
-info "BMAD       : 'bmad-init' in a project folder, then ask the agent for 'bmad-help'"
-[ "$WEAK" -eq 1 ] && info "Weak PC    : prefer OpenCode; in BMAD use Quick Flow (quick-spec, quick-dev) only."
-info "Tips       : use the Quick Flow track, one fresh chat per story, keep stories small."
+info "Style      : $STYLE"
+if [ "$WORKFLOW" = "bmad" ]; then
+  info "BMAD       : 'bmad-init' in a project folder, then ask the agent for 'bmad-help'"
+  [ "$WEAK" -eq 1 ] && info "Weak PC    : prefer OpenCode; in BMAD use Quick Flow (quick-spec, quick-dev) only."
+  info "Tips       : use the Quick Flow track, one fresh chat per story, keep stories small."
+else
+  info "GSD        : 'gsd-init' in a project folder, then run /gsd-new-project (or /gsd-onboard)"
+  [ "$WEAK" -eq 1 ] && info "Weak PC    : prefer OpenCode and keep GSD phases small."
+  info "Tips       : one fresh chat per phase, keep phases small."
+fi
 info "             For big cross-file changes a cloud model still does better."
 info "Open a new terminal (or: source ~/.bashrc) so PATH changes apply."
 info "Log: $LOG_FILE"

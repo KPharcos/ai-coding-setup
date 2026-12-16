@@ -2,7 +2,7 @@
 =============================================================================
  Local AI coding setup (Windows 10/11, VS Code)
  Ollama + auto-selected local model + Claude Code and/or OpenCode
- + Context7 MCP + BMAD Method + Cartographer + review-report
+ + caveman/ponytail + BMAD Method or GSD + Context7 MCP + Cartographer + review-report
 
  Start it with setup.cmd (double click), or in PowerShell:
    powershell -ExecutionPolicy Bypass -File .\setup.ps1 [options]
@@ -10,8 +10,10 @@
  Options:
    -Yes                     accept all defaults (non-interactive)
    -Agent claude|opencode|both
+   -Style caveman|ponytail|both|none   agent style (default caveman)
+   -Workflow bmad|gsd       project workflow (default bmad)
    -Model <ollama-tag>      skip auto selection, use this model
-   -Project <dir>[,<dir>]   install BMAD into these projects
+   -Project <dir>[,<dir>]   install the workflow into these projects
    -Context7Key <key>       Context7 API key (optional, higher rate limits)
    -NoExtras                skip Cartographer and review-report
    -DryRun                  detect hardware, print recommendation, exit
@@ -22,6 +24,8 @@
 param(
     [switch]$Yes,
     [string]$Agent = '',
+    [string]$Style = '',
+    [string]$Workflow = '',
     [string]$Model = '',
     [string[]]$Project = @(),
     [string]$Context7Key = '',
@@ -35,19 +39,20 @@ $ErrorActionPreference = 'Continue'   # native tools write to stderr; we check e
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
-$ScriptVersion = '1.2.0'
+$ScriptVersion = '1.3.0'
 $ModelAlias    = 'local-coder'
 $MinTps        = 10      # below this many output tokens/s the setup switches to a faster model
 $MinCtx        = 32768   # smallest context BMAD works with
 $OllamaUrl     = 'http://127.0.0.1:11434'
 $Context7Url   = 'https://mcp.context7.com/mcp'
+$CavemanRef    = 'v5.1.0'   # shortcut: caveman pinned to a release tag, bump it to upgrade
 $DataDir       = Join-Path $env:LOCALAPPDATA 'ai-coding-setup'
 $BinDir        = Join-Path $env:USERPROFILE '.local\bin'
 $OcConfig      = Join-Path $env:USERPROFILE '.config\opencode\opencode.json'
 $OcSkills      = Join-Path $env:USERPROFILE '.config\opencode\skills'
 $ClaudeSettings = Join-Path $env:USERPROFILE '.claude\settings.json'
 
-if ($Help) { Get-Content $PSCommandPath -TotalCount 20 | Select-Object -Skip 1; exit 0 }
+if ($Help) { Get-Content $PSCommandPath -TotalCount 22 | Select-Object -Skip 1; exit 0 }
 
 # ------------------------------------------------------------------ output ---
 function Step($t) { Write-Host ''; Write-Host "==> $t" -ForegroundColor Cyan }
@@ -303,7 +308,7 @@ $ModelThink = Get-Think $ModelTag
 if ($ModelTag -like 'granite4:*-h') { $ModelCtx = 65536 }
 $Weak = Get-Weak
 Ok "Model: $ModelTag  (context $ModelCtx tokens, thinking: $ModelThink, served as '$ModelAlias')"
-if ($Weak) { Warn 'Weak-machine mode: use OpenCode and BMAD Quick Flow (Claude Code wants 64k+ context).' }
+if ($Weak) { Warn 'Weak-machine mode: use OpenCode and a light workflow like BMAD Quick Flow (Claude Code wants 64k+ context).' }
 
 if ($DryRun) { Info 'Dry run: nothing was installed.'; exit 0 }
 
@@ -318,6 +323,27 @@ if (-not $Agent) {
 if (@('claude', 'opencode', 'both') -notcontains $Agent) { Die '-Agent must be claude, opencode or both' }
 $UseClaude = $Agent -ne 'opencode'
 $UseOc     = $Agent -ne 'claude'
+
+# Defaults are the lightest: caveman cuts output tokens (the slow part on a local model),
+# BMAD runs step by step (GSD's parallel subagents queue up on Ollama's single slot).
+if (-not $Style) {
+    Info 'Agent style: 1) caveman (short replies, fewer tokens)   2) ponytail (smallest code change)   3) both   4) none'
+    switch (Ask 'Choose' '1') { '2' { $Style = 'ponytail' } '3' { $Style = 'both' } '4' { $Style = 'none' } default { $Style = 'caveman' } }
+}
+if (@('caveman', 'ponytail', 'both', 'none') -notcontains $Style) { Die '-Style must be caveman, ponytail, both or none' }
+$Style = $Style.ToLower()
+$UseCaveman  = @('caveman', 'both') -contains $Style
+$UsePonytail = @('ponytail', 'both') -contains $Style
+
+if (-not $Workflow) {
+    Info 'Workflow: 1) BMAD Method (step by step, light)   2) GSD - Get Shit Done (parallel subagents, heavier)'
+    switch (Ask 'Choose' '1') { '2' { $Workflow = 'gsd' } default { $Workflow = 'bmad' } }
+}
+if (@('bmad', 'gsd') -notcontains $Workflow) { Die '-Workflow must be bmad or gsd' }
+$Workflow = $Workflow.ToLower()
+$WfName  = $Workflow.ToUpper()
+$InitCmd = "$Workflow-init"
+if ($Workflow -eq 'gsd' -and $Weak) { Warn "GSD runs parallel subagents with big contexts; on this machine BMAD Quick Flow is faster." }
 
 $ClaudeDefaultLocal = $false
 $InstallVsExt = $false
@@ -335,17 +361,19 @@ if (-not $PSBoundParameters.ContainsKey('Context7Key')) {
 $WithExtras = -not $NoExtras
 if ($WithExtras) { $WithExtras = AskYN 'Install Cartographer (codebase map) and review-report (HTML diff walkthrough)?' $true }
 
-$defName = ''
-if (Have 'git') { $defName = (& git config --global user.name 2>$null) }
-if (-not $defName) { $defName = $env:USERNAME }
-$BmadUser    = Ask 'Your name for BMAD agents' $defName
-$BmadLang    = Ask 'Language the BMAD agents talk in' 'English'
-$BmadDocLang = Ask 'Language of BMAD documents (PRD, stories...)' 'English'
+if ($Workflow -eq 'bmad') {
+    $defName = ''
+    if (Have 'git') { $defName = (& git config --global user.name 2>$null) }
+    if (-not $defName) { $defName = $env:USERNAME }
+    $BmadUser    = Ask 'Your name for BMAD agents' $defName
+    $BmadLang    = Ask 'Language the BMAD agents talk in' 'English'
+    $BmadDocLang = Ask 'Language of BMAD documents (PRD, stories...)' 'English'
+}
 
 $Projects = New-Object System.Collections.Generic.List[string]
 foreach ($p in $Project) { if ($p) { $Projects.Add($p) } }
 if ($Projects.Count -eq 0 -and -not $Yes) {
-    Info 'BMAD is installed per project. You can also do it later with: bmad-init <dir>'
+    Info "$WfName is installed per project. You can also do it later with: $InitCmd <dir>"
     while ($true) {
         $p = Ask 'Project folder to set up now (Enter = done)' ''
         if (-not $p) { break }
@@ -365,11 +393,12 @@ if (-not (Have 'git')) { Install-Winget 'Git.Git' 'Git for Windows' | Out-Null }
 if (Have 'git') { Ok "Git $((& git --version) -replace 'git version ','')" } else { Die 'Git install failed. Claude Code on Windows needs Git for Windows.' }
 
 function Get-NodeMajor { if (Have 'node') { return [int](((& node -v) -replace '^v', '') -split '\.')[0] } return 0 }
-if ((Get-NodeMajor) -lt 22) {
+$NodeMin = 22; if ($Workflow -eq 'gsd') { $NodeMin = 24 }   # GSD needs Node 24+
+if ((Get-NodeMajor) -lt $NodeMin) {
     if (Have 'node') { RunLive 'winget' @('upgrade', '--id', 'OpenJS.NodeJS.LTS', '-e', '--silent', '--accept-source-agreements', '--accept-package-agreements') | Out-Null; Update-SessionPath }
-    if ((Get-NodeMajor) -lt 22) { Install-Winget 'OpenJS.NodeJS.LTS' 'Node.js LTS' | Out-Null }
+    if ((Get-NodeMajor) -lt $NodeMin) { Install-Winget 'OpenJS.NodeJS.LTS' 'Node.js LTS' | Out-Null }
 }
-if ((Get-NodeMajor) -lt 22) { Die 'Node.js 22+ is needed (BMAD, review-report). Install Node.js LTS and run again.' }
+if ((Get-NodeMajor) -lt $NodeMin) { Die "Node.js $NodeMin+ is needed ($WfName, review-report). Install Node.js LTS and run again." }
 Ok "Node.js $(& node -v)"
 
 # ================================================================== Ollama ===
@@ -496,12 +525,12 @@ while ($true) {
     }
     $oldTag = ''
 
-    Step 'BMAD compatibility and speed check'
+    Step "$WfName compatibility and speed check"
     $bench = Invoke-Bench
     if (-not $bench) { break }
     $tps = Num $bench['TPS']; $vram = $bench['VRAM_PCT']
-    if ($bench['TOOLS'] -eq '1') { Ok 'Tool calling works (BMAD compatible)' }
-    else { Warn 'Model did not call the tool. BMAD workflows will break; pick another model (rerun with -Model).' }
+    if ($bench['TOOLS'] -eq '1') { Ok "Tool calling works ($WfName compatible)" }
+    else { Warn "Model did not call the tool. $WfName workflows will break; pick another model (rerun with -Model)." }
     Ok "Speed: $($bench['TPS']) tokens/s output, $($bench['PPS']) tokens/s prompt reading"
     if ($vram) { Info "$vram% of the loaded model is on the GPU" }
     if ($GpuKind -ne 'cpu' -and $vram -eq '0') { Warn "Ollama does not use the GPU (driver problem?). Check $env:LOCALAPPDATA\Ollama\server.log" }
@@ -596,6 +625,20 @@ if (e.MODE === 'opencode') {
   }
   delete c.permissions;
   c.permission = perm;
+  save(e.CFG_FILE, c);
+} else if (e.MODE === 'oc-plugin') {
+  // V1 "plugin" key: OpenCode V2 reads it too (merged into its "plugins" list). REMOVE=1 takes it out.
+  if (!e.REMOVE || fs.existsSync(e.CFG_FILE)) {
+    const c = load(e.CFG_FILE);
+    c.plugin = (Array.isArray(c.plugin) ? c.plugin : []).filter(x => x !== e.PLUGIN);
+    if (!e.REMOVE) c.plugin.push(e.PLUGIN);
+    if (!c.plugin.length) delete c.plugin;
+    save(e.CFG_FILE, c);
+  }
+} else if (e.MODE === 'json-defaults') {
+  // Sets keys from DEFAULTS (JSON) only where the file does not have them yet: the user's own values win.
+  const c = load(e.CFG_FILE), d = JSON.parse(e.DEFAULTS);
+  for (const k of Object.keys(d)) if (c[k] === undefined) c[k] = d[k];
   save(e.CFG_FILE, c);
 } else if (e.MODE === 'claude') {
   const c = load(e.CFG_FILE);
@@ -693,6 +736,65 @@ if ($UseOc) {
     Ok "Configured $OcConfig (Ollama provider, default model, Context7, all permissions, Code Mode off)"
 }
 
+# ============================================================= agent style ===
+function Install-ClaudePlugin([string]$Repo, [string]$Market, [string]$Name) {
+    Run 'claude' @('plugin', 'marketplace', 'add', $Repo) -Quiet | Out-Null
+    $id = "$Name@$Market"
+    $c = Run 'claude' @('plugin', 'install', '--yes', $id) -Quiet
+    if ($c -ne 0) { $c = Run 'claude' @('plugin', 'install', $id) -Quiet }
+    if ($c -eq 0) { Ok "Claude Code plugin: $Name" }
+    else { Warn "$Name plugin install failed. In Claude Code run: /plugin marketplace add $Repo" }
+}
+# Remove style plugins an earlier run installed that are no longer picked.
+# Only what this setup installed (listed in style.txt); plugins you added yourself stay.
+$styleState = Join-Path $DataDir 'style.txt'
+$styleWant = @()
+foreach ($st in @('caveman', 'ponytail')) {
+    if (@($st, 'both') -notcontains $Style) { continue }
+    if ($UseClaude) { $styleWant += "claude:$st" }
+    if ($UseOc)     { $styleWant += "oc:$st" }
+}
+$styleOld = @()
+if (Test-Path -LiteralPath $styleState) { $styleOld = @((Get-Content -LiteralPath $styleState -Raw) -split '\s+' | Where-Object { $_ }) }
+foreach ($e in $styleOld) {
+    if ($styleWant -contains $e) { continue }
+    Info "Removing $e (no longer picked)"
+    if ($e -like 'claude:*') {
+        $n = $e.Substring(7)
+        if (-not (Have 'claude') -or (Run 'claude' @('plugin', 'uninstall', "$n@$n") -Quiet) -ne 0) { Warn "Could not remove the $n Claude Code plugin." }
+    } elseif ($e -eq 'oc:ponytail') {
+        if ((Invoke-MergeConfig @{ MODE = 'oc-plugin'; REMOVE = '1'; CFG_FILE = $OcConfig; PLUGIN = '@dietrichgebert/ponytail' }) -ne 0) { Warn "Could not remove ponytail from $OcConfig." }
+    } elseif ($e -eq 'oc:caveman') {
+        # caveman's uninstaller cannot be limited to one agent; a Claude Code caveman still picked is reinstalled below.
+        $env:npm_config_allow_git = 'root'
+        $c = Run 'npx.cmd' @('-y', "github:JuliusBrussee/caveman#$CavemanRef", '--', '--uninstall', '--non-interactive') -Quiet
+        Remove-Item Env:npm_config_allow_git -ErrorAction SilentlyContinue
+        if ($c -ne 0) { Warn 'Could not remove caveman. Run: npx -y github:JuliusBrussee/caveman -- --uninstall' }
+    }
+}
+Write-Utf8NoBom $styleState ($styleWant -join ' ')
+
+if ($Style -ne 'none') {
+    Step "Agent style: $Style"
+    if ($UseCaveman) {
+        if ($UseClaude) { Install-ClaudePlugin "JuliusBrussee/caveman#$CavemanRef" 'caveman' 'caveman' }
+        if ($UseOc) {
+            # Adds a "plugin" entry to opencode.json (backup .bak). npm 12+ needs allow-git for a github: package.
+            $env:npm_config_allow_git = 'root'
+            $c = Run 'npx.cmd' @('-y', "github:JuliusBrussee/caveman#$CavemanRef", '--', '--only', 'opencode', '--non-interactive') -Quiet
+            Remove-Item Env:npm_config_allow_git -ErrorAction SilentlyContinue
+            if ($c -eq 0) { Ok 'OpenCode plugin: caveman' } else { Warn 'caveman for OpenCode failed. Run: npx -y github:JuliusBrussee/caveman -- --only opencode' }
+        }
+    }
+    if ($UsePonytail) {
+        if ($UseClaude) { Install-ClaudePlugin 'DietrichGebert/ponytail' 'ponytail' 'ponytail' }
+        if ($UseOc) {
+            if ((Invoke-MergeConfig @{ MODE = 'oc-plugin'; CFG_FILE = $OcConfig; PLUGIN = '@dietrichgebert/ponytail' }) -eq 0) { Ok "OpenCode plugin: ponytail (in $OcConfig)" }
+            else { Warn "Could not add ponytail to $OcConfig." }
+        }
+    }
+}
+
 # ============================================ Cartographer + review-report ===
 if ($WithExtras) {
     Step 'Cartographer + review-report'
@@ -704,14 +806,7 @@ if ($WithExtras) {
             @{ Repo = 'kingbootoshi/cartographer'; Market = 'cartographer-marketplace'; Name = 'cartographer' },
             @{ Repo = 'Hiveteq/review-report';     Market = 'hiveteq';                  Name = 'review-report' }
         )
-        foreach ($pl in $plugins) {
-            Run 'claude' @('plugin', 'marketplace', 'add', $pl.Repo) -Quiet | Out-Null
-            $id = "$($pl.Name)@$($pl.Market)"
-            $c = Run 'claude' @('plugin', 'install', '--yes', $id) -Quiet
-            if ($c -ne 0) { $c = Run 'claude' @('plugin', 'install', $id) -Quiet }
-            if ($c -eq 0) { Ok "Claude Code plugin: $($pl.Name)" }
-            else { Warn "$($pl.Name) plugin install failed. In Claude Code run: /plugin marketplace add $($pl.Repo)" }
-        }
+        foreach ($pl in $plugins) { Install-ClaudePlugin $pl.Repo $pl.Market $pl.Name }
     }
 
     if ($UseOc) {
@@ -733,13 +828,14 @@ if ($WithExtras) {
     }
 }
 
-# ==================================================================== BMAD ===
-Step 'BMAD Method'
-$tools = @(); if ($UseClaude) { $tools += 'claude-code' }; if ($UseOc) { $tools += 'opencode' }
-$bmadConf = [ordered]@{ tools = ($tools -join ','); user = $BmadUser; lang = $BmadLang; docLang = $BmadDocLang }
-Write-Utf8NoBom (Join-Path $DataDir 'bmad.json') ($bmadConf | ConvertTo-Json)
+# ================================================================ workflow ===
+Step $WfName
+if ($Workflow -eq 'bmad') {
+    $tools = @(); if ($UseClaude) { $tools += 'claude-code' }; if ($UseOc) { $tools += 'opencode' }
+    $bmadConf = [ordered]@{ tools = ($tools -join ','); user = $BmadUser; lang = $BmadLang; docLang = $BmadDocLang }
+    Write-Utf8NoBom (Join-Path $DataDir 'bmad.json') ($bmadConf | ConvertTo-Json)
 
-Write-Utf8NoBom (Join-Path $DataDir 'bmad-init.ps1') @'
+    Write-Utf8NoBom (Join-Path $DataDir 'bmad-init.ps1') @'
 # Install or update BMAD Method (bmm module) in a project. Usage: bmad-init [dir]
 param([string]$Dir = (Get-Location).Path)
 $conf = Get-Content (Join-Path $env:LOCALAPPDATA 'ai-coding-setup\bmad.json') -Raw | ConvertFrom-Json
@@ -750,12 +846,37 @@ Write-Host "BMAD -> $Dir (tools: $($conf.tools))"
 if ($LASTEXITCODE -eq 0) { Write-Host "Done. Start your agent in $Dir and ask for: bmad-help" }
 exit $LASTEXITCODE
 '@
-Write-Utf8NoBom (Join-Path $BinDir 'bmad-init.cmd') ("@echo off`r`npowershell -NoProfile -ExecutionPolicy Bypass -File `"%LOCALAPPDATA%\ai-coding-setup\bmad-init.ps1`" %*`r`n")
-Ok 'Helper created: bmad-init [dir]'
+} else {
+    $flags = @(); if ($UseClaude) { $flags += '--claude' }; if ($UseOc) { $flags += '--opencode' }
+    Write-Utf8NoBom (Join-Path $DataDir 'gsd.json') ([ordered]@{ flags = $flags } | ConvertTo-Json)
+    # Ollama serves one request at a time: run GSD plans one after another, every agent on the session model.
+    # /gsd-new-project offers these saved defaults; keys you set yourself are kept.
+    $gsdHome = $env:GSD_HOME; if (-not $gsdHome) { $gsdHome = $env:USERPROFILE }
+    if ((Invoke-MergeConfig @{ MODE = 'json-defaults'; CFG_FILE = (Join-Path $gsdHome '.gsd\defaults.json'); DEFAULTS = '{"parallelization":false,"model_profile":"inherit"}' }) -eq 0) {
+        Ok 'GSD defaults: sequential execution, local model for all agents'
+    } else { Warn 'Could not write GSD defaults.' }
+
+    Write-Utf8NoBom (Join-Path $DataDir 'gsd-init.ps1') @'
+# Install or update GSD (Get Shit Done) in a project. Usage: gsd-init [dir]
+param([string]$Dir = (Get-Location).Path)
+$conf = Get-Content (Join-Path $env:LOCALAPPDATA 'ai-coding-setup\gsd.json') -Raw | ConvertFrom-Json
+$Dir = (Resolve-Path -LiteralPath $Dir).Path
+$flags = @($conf.flags)
+Write-Host "GSD -> $Dir ($($flags -join ' '))"
+Push-Location -LiteralPath $Dir
+& npx.cmd -y '@opengsd/gsd-core@latest' @flags --local
+$code = $LASTEXITCODE
+Pop-Location
+if ($code -eq 0) { Write-Host "Done. Start your agent in $Dir and run: /gsd-new-project (new) or /gsd-onboard (existing code)" }
+exit $code
+'@
+}
+Write-Utf8NoBom (Join-Path $BinDir "$InitCmd.cmd") ("@echo off`r`npowershell -NoProfile -ExecutionPolicy Bypass -File `"%LOCALAPPDATA%\ai-coding-setup\$InitCmd.ps1`" %*`r`n")
+Ok "Helper created: $InitCmd [dir]"
 
 foreach ($p in $Projects) {
-    Info "Installing BMAD into $p"
-    if ((Run 'powershell' @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $DataDir 'bmad-init.ps1'), $p)) -ne 0) { Warn "BMAD install failed for $p (see log)." }
+    Info "Installing $WfName into $p"
+    if ((Run 'powershell' @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $DataDir "$InitCmd.ps1"), $p)) -ne 0) { Warn "$WfName install failed for $p (see log)." }
 }
 
 # ============================================================ verification ===
@@ -766,7 +887,7 @@ function Verify([string]$Label, [scriptblock]$Test) {
     if ($pass) { Ok $Label } else { Warn "${Label}: FAILED"; $script:VerifyFail++ }
 }
 Verify 'git' { Have 'git' }
-Verify 'Node.js 22+' { (Get-NodeMajor) -ge 22 }
+Verify "Node.js $NodeMin+" { (Get-NodeMajor) -ge $NodeMin }
 Verify 'npx' { Have 'npx' }
 Verify "Ollama server ($OllamaUrl)" { Test-Ollama }
 Verify "Model '$ModelAlias' ($ModelTag)" { (Run 'ollama' @('show', $ModelAlias) -Quiet) -eq 0 }
@@ -784,7 +905,17 @@ if ($UseOc) {
     }
 }
 if ($WithExtras) { Verify 'uv (Cartographer)' { Have 'uv' } }
-Verify 'bmad-init helper' { Test-Path (Join-Path $BinDir 'bmad-init.cmd') }
+Verify "$InitCmd helper" { Test-Path (Join-Path $BinDir "$InitCmd.cmd") }
+function Test-ClaudePlugin([string]$Name) { [bool]((& claude plugin list 2>$null) -match $Name) }
+function Test-OcConfig([string]$Text) { (Get-Content -LiteralPath $OcConfig -Raw).Contains($Text) }
+if ($UseCaveman) {
+    if ($UseClaude) { Verify 'caveman (Claude Code plugin)' { Test-ClaudePlugin 'caveman' } }
+    if ($UseOc)     { Verify 'caveman (OpenCode plugin)' { Test-OcConfig 'caveman' } }
+}
+if ($UsePonytail) {
+    if ($UseClaude) { Verify 'ponytail (Claude Code plugin)' { Test-ClaudePlugin 'ponytail' } }
+    if ($UseOc)     { Verify 'ponytail (OpenCode plugin)' { Test-OcConfig '@dietrichgebert/ponytail' } }
+}
 if ($script:VerifyFail -eq 0) { Ok 'All checks passed' } else { Warn "$($script:VerifyFail) check(s) failed, see above and the log: $LogFile" }
 
 # ================================================================= summary ===
@@ -792,9 +923,16 @@ Step 'Done'
 Info "Model      : $ModelTag -> '$ModelAlias' (context $ModelCtx)"
 if ($UseClaude) { Info "Claude Code: run 'claude-local' in a project folder (VS Code terminal works too)" }
 if ($UseOc)     { Info "OpenCode   : run 'opencode' in a project folder" }
-Info "BMAD       : 'bmad-init' in a project folder, then ask the agent for 'bmad-help'"
-if ($Weak) { Info 'Weak PC    : prefer OpenCode; in BMAD use Quick Flow (quick-spec, quick-dev) only.' }
-Info 'Tips       : use the Quick Flow track, one fresh chat per story, keep stories small.'
+Info "Style      : $Style"
+if ($Workflow -eq 'bmad') {
+    Info "BMAD       : 'bmad-init' in a project folder, then ask the agent for 'bmad-help'"
+    if ($Weak) { Info 'Weak PC    : prefer OpenCode; in BMAD use Quick Flow (quick-spec, quick-dev) only.' }
+    Info 'Tips       : use the Quick Flow track, one fresh chat per story, keep stories small.'
+} else {
+    Info "GSD        : 'gsd-init' in a project folder, then run /gsd-new-project (or /gsd-onboard)"
+    if ($Weak) { Info 'Weak PC    : prefer OpenCode and keep GSD phases small.' }
+    Info 'Tips       : one fresh chat per phase, keep phases small.'
+}
 Info '             For big cross-file changes a cloud model still does better.'
 if ($RamGB -ge 30) { Info 'colibri    : (huge MoE models from disk) needs WSL2 on Windows; run setup.sh inside WSL for it.' }
 Info 'Open a NEW terminal / restart VS Code so PATH changes apply.'

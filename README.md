@@ -1,12 +1,24 @@
 # Local AI coding setup
 
-One installer per OS. It sets up a local model plus a free coding agent, ready for BMAD.
+One installer per OS. It sets up a local model plus a free coding agent, ready for BMAD or GSD.
 
 | | Windows 10/11 | Linux |
 |---|---|---|
 | Start | double-click `setup.cmd` | `bash setup.sh` |
 | Preview only | `setup.cmd -DryRun` | `bash setup.sh --dry-run` |
 | No questions | `setup.cmd -Yes` | `bash setup.sh --yes` |
+| Pick the stack | `setup.cmd -Agent opencode -Style ponytail -Workflow gsd` | `bash setup.sh --agent opencode --style ponytail --workflow gsd` |
+
+The installer asks three choices (Enter = default, the lightest option):
+
+| Choice | Options | Default |
+|---|---|---|
+| Coding agent | Claude Code, OpenCode, both | both (OpenCode on weak PCs) |
+| Agent style | **caveman** (short replies, fewer output tokens), **ponytail** (smallest code change), both, none | caveman |
+| Workflow | **BMAD Method** (step by step), **GSD** - Get Shit Done (parallel subagents) | BMAD |
+
+Why these defaults: on a local model, generating output is the slow part, and caveman cuts it.
+GSD runs subagents in parallel with big contexts; Ollama here serves one request at a time, so they queue.
 
 ## What it does
 
@@ -55,14 +67,30 @@ One installer per OS. It sets up a local model plus a free coding agent, ready f
    timeouts at the maximum, about 24 days), Claude Code (API, stream idle, subagent, Bash and MCP timeouts).
    Note: a command that never ends (e.g. a dev server) is not stopped by the agent either; press Esc / Ctrl+C.
 5. Adds the **Context7** MCP server (API key optional).
-6. Installs **Cartographer** and **review-report** (Claude Code plugins; skill folders for OpenCode).
-7. Creates **`bmad-init [dir]`**, which installs BMAD Method (bmm module) into a project, and optionally runs it for the projects you name.
-8. Linux only, optional: **colibri** (huge MoE models streamed from disk; experimental, slow).
-9. **Checks the installation** at the end: git, Node 22+, Ollama server, the model, GPU use, Claude Code,
-   OpenCode and its config, uv, bmad-init. Each line says ok or FAILED. System packages (curl, git, python3,
-   zstd) are checked and installed at the start.
+6. Installs the **agent style** you picked:
+   - caveman (pinned to release `v5.1.0`, normal level): Claude Code plugin `caveman@caveman`; for OpenCode the
+     caveman installer (`npx github:JuliusBrussee/caveman#v5.1.0 -- --only opencode`), which adds a `plugin`
+     entry to `opencode.json`.
+   - ponytail: Claude Code plugin `ponytail@ponytail`; for OpenCode a `plugin` entry `@dietrichgebert/ponytail`
+     (the V1 key, which OpenCode V2 reads too).
+   - Rerun with another style: the style plugins the setup installed earlier and you no longer pick are removed
+     (it remembers them in `style.conf` / `style.txt`). Plugins you installed yourself are left alone.
+7. Installs **Cartographer** and **review-report** (Claude Code plugins; skill folders for OpenCode).
+8. Creates the **workflow helper**, and optionally runs it for the projects you name:
+   - BMAD: **`bmad-init [dir]`** installs BMAD Method (bmm module) into a project.
+   - GSD: **`gsd-init [dir]`** installs GSD (`@opengsd/gsd-core`) into the project's `.claude/` and/or `.opencode/`.
+     GSD needs Node 24+, so the setup installs that instead of 22. It also saves GSD defaults in
+     `~/.gsd/defaults.json` for a local model: sequential execution (`parallelization: false`, Ollama serves one
+     request at a time) and `model_profile: inherit` (all agents use the local model). `/gsd-new-project` offers
+     them; keys you set yourself are kept.
+9. Linux only, optional: **colibri** (huge MoE models streamed from disk; experimental, slow).
+10. **Checks the installation** at the end: git, Node 22+ (24+ for GSD), Ollama server, the model, GPU use,
+   Claude Code, OpenCode and its config, uv, the style plugins, bmad-init or gsd-init. Each line says ok or FAILED.
+   System packages (curl, git, python3, zstd) are checked and installed at the start.
 
 ## Daily use
+
+BMAD:
 
 ```
 cd my-project
@@ -72,6 +100,17 @@ claude-local              # or: opencode
 ```
 
 Tips: use the Quick Flow track, start a fresh chat per story, keep stories small.
+
+GSD:
+
+```
+cd my-project
+gsd-init                  # once per project
+claude-local              # or: opencode
+> /gsd-new-project        # or /gsd-onboard for existing code
+```
+
+Tips: start a fresh chat per phase, keep phases small.
 For large cross-file changes a cloud model still does better.
 
 ## Requirements
