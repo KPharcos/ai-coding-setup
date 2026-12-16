@@ -17,7 +17,8 @@ The installer asks three choices (Enter = default, the lightest option):
 | Agent style | **caveman** (short replies, fewer output tokens), **ponytail** (smallest code change), both, none | caveman |
 | Workflow | **BMAD Method** (step by step), **GSD** - Get Shit Done (parallel subagents) | BMAD |
 
-On a rerun, your last picks are the defaults (also with `--yes` / `-Yes`); flags still override them.
+On a rerun, your last picks are the defaults (also with `--yes` / `-Yes`), the model included, so nothing new
+is downloaded; flags still override them.
 
 Why these defaults: on a local model, generating output is the slow part, and caveman cuts it.
 GSD runs subagents in parallel with big contexts; Ollama here serves one request at a time, so they queue.
@@ -115,6 +116,12 @@ claude-local              # or: opencode
 
 Tips: start a fresh chat per phase, keep phases small.
 For large cross-file changes a cloud model still does better.
+
+## Checks for changes
+
+`bash tests/check.sh` runs fast checks without installing anything: syntax and shellcheck, the PowerShell
+parser (if `pwsh` is on PATH), the config merger, the question and rerun logic, style plugin removal and the
+model memory (through `--dry-run`).
 
 ## Requirements
 

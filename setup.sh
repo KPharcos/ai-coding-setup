@@ -273,6 +273,12 @@ ctx_for() {
 }
 
 REC_IDX=-1; SLOW_IDX=-1; FAST_TOP_IDX=-1; pick=""; a=""; p=""
+# The last run's picks are the defaults, so a rerun (also with --yes) keeps them and downloads nothing new.
+CHOICES="$CONF_DIR/choices.conf"
+LAST_AGENT=""; LAST_STYLE=""; LAST_WORKFLOW=""; LAST_MODEL=""
+# shellcheck disable=SC1090
+[ -f "$CHOICES" ] && . "$CHOICES"
+
 step "Choosing the best model for this machine"
 printf '    %-3s %-18s %-6s %-24s %s\n' "#" "Model" "GB" "Fit" "Notes"
 for i in "${!CATALOG[@]}"; do
@@ -302,7 +308,16 @@ else
   fi
   IFS='|' read -r rtag _ _ _ _ <<<"${CATALOG[$REC_IDX]}"
   printf '\n    %sRecommended: %s%s\n' "$C_B" "$rtag" "$C_0"
-  ask pick "Press Enter to accept, or type a number 1-${#CATALOG[@]} or any Ollama tag" "$((REC_IDX+1))"
+  DEF_PICK=$((REC_IDX+1))
+  if [ -n "$LAST_MODEL" ]; then
+    DEF_PICK="$LAST_MODEL"
+    for i in "${!CATALOG[@]}"; do
+      IFS='|' read -r tag _ _ _ _ <<<"${CATALOG[$i]}"
+      if [ "$tag" = "$LAST_MODEL" ]; then DEF_PICK=$((i+1)); fi
+    done
+    info "Last time: $LAST_MODEL (Enter keeps it, nothing new to download)"
+  fi
+  ask pick "Press Enter to accept, or type a number 1-${#CATALOG[@]} or any Ollama tag" "$DEF_PICK"
   if [[ "$pick" =~ ^[0-9]+$ ]] && [ "$pick" -ge 1 ] && [ "$pick" -le "${#CATALOG[@]}" ]; then
     IFS='|' read -r MODEL_TAG size kind _ _ <<<"${CATALOG[$((pick-1))]}"
     MODEL_FIT=$(fit_of "$size" "$kind"); MODEL_CTX=$(ctx_for "$size" "$MODEL_FIT")
@@ -339,12 +354,6 @@ fi
 # ================================================================ questions ===
 step "A few questions (Enter = default)"
 
-# The last run's picks are the defaults, so a rerun (also with --yes) keeps them.
-CHOICES="$CONF_DIR/choices.conf"
-LAST_AGENT=""; LAST_STYLE=""; LAST_WORKFLOW=""
-# shellcheck disable=SC1090
-[ -f "$CHOICES" ] && . "$CHOICES"
-
 if [ -z "$AGENT" ]; then
   info "Coding agent: 1) Claude Code   2) OpenCode   3) both"
   DEF_AGENT=3; [ "$WEAK" -eq 1 ] && DEF_AGENT=2
@@ -376,7 +385,6 @@ if [ -z "$WORKFLOW" ]; then
 fi
 case "$WORKFLOW" in bmad) WF_NAME="BMAD" ;; gsd) WF_NAME="GSD" ;; *) die "--workflow must be bmad or gsd" ;; esac
 INIT_CMD="$WORKFLOW-init"
-printf 'LAST_AGENT=%q\nLAST_STYLE=%q\nLAST_WORKFLOW=%q\n' "$AGENT" "$STYLE" "$WORKFLOW" >"$CHOICES"
 [ "$WORKFLOW" = "gsd" ] && [ "$WEAK" -eq 1 ] && warn "GSD runs parallel subagents with big contexts; on this machine BMAD Quick Flow is faster."
 
 CLAUDE_DEFAULT_LOCAL=0
@@ -647,6 +655,7 @@ while true; do
 done
 WEAK=$(weak_of)
 ok "Final model: $MODEL_TAG (context $MODEL_CTX, thinking: $MODEL_THINK)"
+printf 'LAST_AGENT=%q\nLAST_STYLE=%q\nLAST_WORKFLOW=%q\nLAST_MODEL=%q\n' "$AGENT" "$STYLE" "$WORKFLOW" "$MODEL_TAG" >"$CHOICES"
 
 # ---------------------------------------------------- shared config helper ---
 CFG_JS="$DATA_DIR/merge-config.js"

@@ -256,6 +256,11 @@ function Get-Ctx($m, $fit) {
 $FitText  = @{ fast = 'fast (all on GPU)'; ok = 'ok (CPU/GPU split)'; slow = 'slow (CPU)'; disk = 'not enough disk'; no = 'too big' }
 $FitColor = @{ fast = 'Green'; ok = 'Green'; slow = 'Yellow'; disk = 'Red'; no = 'Red' }
 
+# The last run's picks are the defaults, so a rerun (also with -Yes) keeps them and downloads nothing new.
+$choicesFile = Join-Path $DataDir 'choices.json'
+$last = [pscustomobject]@{ agent = ''; style = ''; workflow = ''; model = '' }
+if (Test-Path -LiteralPath $choicesFile) { try { $last = Get-Content -LiteralPath $choicesFile -Raw | ConvertFrom-Json } catch {} }
+
 Step 'Choosing the best model for this machine'
 Info ('{0,-3} {1,-18} {2,-6} {3,-24} {4}' -f '#', 'Model', 'GB', 'Fit', 'Notes')
 $RecIdx = -1; $SlowIdx = -1; $FastTopIdx = -1
@@ -286,7 +291,13 @@ if ($Model) {
     }
     Write-Host ''
     Write-Host "    Recommended: $($Catalog[$RecIdx].Tag)" -ForegroundColor White
-    $pick = Ask "Press Enter to accept, or type a number 1-$($Catalog.Count) or any Ollama tag" "$($RecIdx + 1)"
+    $defPick = "$($RecIdx + 1)"
+    if ($last.model) {
+        $defPick = $last.model
+        for ($i = 0; $i -lt $Catalog.Count; $i++) { if ($Catalog[$i].Tag -eq $last.model) { $defPick = "$($i + 1)" } }
+        Info "Last time: $($last.model) (Enter keeps it, nothing new to download)"
+    }
+    $pick = Ask "Press Enter to accept, or type a number 1-$($Catalog.Count) or any Ollama tag" $defPick
     $n = 0
     if ([int]::TryParse($pick, [ref]$n) -and $n -ge 1 -and $n -le $Catalog.Count) {
         $m = $Catalog[$n - 1]; $f = Get-Fit $m
@@ -314,11 +325,6 @@ if ($DryRun) { Info 'Dry run: nothing was installed.'; exit 0 }
 
 # ================================================================ questions ===
 Step 'A few questions (Enter = default)'
-
-# The last run's picks are the defaults, so a rerun (also with -Yes) keeps them.
-$choicesFile = Join-Path $DataDir 'choices.json'
-$last = [pscustomobject]@{ agent = ''; style = ''; workflow = '' }
-if (Test-Path -LiteralPath $choicesFile) { try { $last = Get-Content -LiteralPath $choicesFile -Raw | ConvertFrom-Json } catch {} }
 
 if (-not $Agent) {
     Info 'Coding agent: 1) Claude Code   2) OpenCode   3) both'
@@ -352,7 +358,6 @@ if (@('bmad', 'gsd') -notcontains $Workflow) { Die '-Workflow must be bmad or gs
 $Workflow = $Workflow.ToLower()
 $WfName  = $Workflow.ToUpper()
 $InitCmd = "$Workflow-init"
-Write-Utf8NoBom $choicesFile ([ordered]@{ agent = $Agent.ToLower(); style = $Style; workflow = $Workflow } | ConvertTo-Json)
 if ($Workflow -eq 'gsd' -and $Weak) { Warn "GSD runs parallel subagents with big contexts; on this machine BMAD Quick Flow is faster." }
 
 $ClaudeDefaultLocal = $false
@@ -415,7 +420,7 @@ Ok "Node.js $(& node -v)"
 Step 'Ollama'
 if (-not (Have 'ollama')) { Install-Winget 'Ollama.Ollama' 'Ollama' | Out-Null }
 if (-not (Have 'ollama')) { Die 'Ollama install failed.' }
-Ok "$(& ollama --version 2>$null | Select-Object -Last 1)"
+Ok "Ollama $(([regex]'\d+\.\d+\.\d+').Matches((& ollama --version 2>&1) -join ' ') | Select-Object -Last 1)"
 
 # Speed tuning: flash attention + 8-bit KV cache (half the context memory), keep the model
 # loaded between requests (no reload pauses), one request slot (all memory for one context).
@@ -567,6 +572,7 @@ while ($true) {
 }
 $Weak = Get-Weak
 Ok "Final model: $ModelTag (context $ModelCtx, thinking: $ModelThink)"
+Write-Utf8NoBom $choicesFile ([ordered]@{ agent = $Agent.ToLower(); style = $Style; workflow = $Workflow; model = $ModelTag } | ConvertTo-Json)
 
 # ---------------------------------------------------- shared config helper ---
 $CfgJs = Join-Path $DataDir 'merge-config.js'
