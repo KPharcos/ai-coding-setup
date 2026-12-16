@@ -121,7 +121,10 @@ For large cross-file changes a cloud model still does better.
 
 `bash tests/check.sh` runs fast checks without installing anything: syntax and shellcheck, the PowerShell
 parser (if `pwsh` is on PATH), the config merger, the question and rerun logic, style plugin removal and the
-model memory (through `--dry-run`).
+model memory (through `--dry-run`, for both scripts).
+
+GitHub Actions (`.github/workflows/check.yml`) runs the same checks on Linux, and on Windows it parses
+`setup.ps1` with Windows PowerShell 5.1 and runs its dry run, including model memory.
 
 ## Requirements
 

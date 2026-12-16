@@ -110,6 +110,14 @@ PS
   check "PS1 switch to ponytail removes only caveman" \
     "5 claude plugin uninstall caveman@caveman;npx.cmd -y github:JuliusBrussee/caveman#v -- --uninstall --non-interactive | claude:ponytail oc:ponytail" \
     "$(sed -n 5p <<<"$out")"
+
+  echo "Model memory (setup.ps1 -DryRun, Windows env faked)"
+  mkdir -p "$T/win"
+  dry_ps() { OS=Windows_NT LOCALAPPDATA="$T/win" USERPROFILE="$T/win" APPDATA="$T/win" \
+    pwsh -NoProfile -File setup.ps1 -DryRun -Yes -Simulate 32,0,200 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | grep -o 'Model: [^ ]*' | head -1; }
+  check "PS1 no memory: the recommendation" "Model: qwen3-coder:30b" "$(dry_ps)"
+  mkdir -p "$T/win/ai-coding-setup"; echo '{ "model": "granite4:tiny-h" }' >"$T/win/ai-coding-setup/choices.json"
+  check "PS1 model from last run is kept" "Model: granite4:tiny-h" "$(dry_ps)"
 fi
 
 echo
