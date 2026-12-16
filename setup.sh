@@ -339,9 +339,16 @@ fi
 # ================================================================ questions ===
 step "A few questions (Enter = default)"
 
+# The last run's picks are the defaults, so a rerun (also with --yes) keeps them.
+CHOICES="$CONF_DIR/choices.conf"
+LAST_AGENT=""; LAST_STYLE=""; LAST_WORKFLOW=""
+# shellcheck disable=SC1090
+[ -f "$CHOICES" ] && . "$CHOICES"
+
 if [ -z "$AGENT" ]; then
   info "Coding agent: 1) Claude Code   2) OpenCode   3) both"
   DEF_AGENT=3; [ "$WEAK" -eq 1 ] && DEF_AGENT=2
+  case "$LAST_AGENT" in claude) DEF_AGENT=1 ;; opencode) DEF_AGENT=2 ;; both) DEF_AGENT=3 ;; esac
   ask a "Choose" "$DEF_AGENT"
   case "$a" in 1) AGENT=claude ;; 2) AGENT=opencode ;; *) AGENT=both ;; esac
 fi
@@ -354,18 +361,22 @@ USE_CLAUDE=0; USE_OC=0
 # BMAD runs step by step (GSD's parallel subagents queue up on Ollama's single slot).
 if [ -z "$STYLE" ]; then
   info "Agent style: 1) caveman (short replies, fewer tokens)   2) ponytail (smallest code change)   3) both   4) none"
-  ask a "Choose" 1
+  DEF_STYLE=1
+  case "$LAST_STYLE" in ponytail) DEF_STYLE=2 ;; both) DEF_STYLE=3 ;; none) DEF_STYLE=4 ;; esac
+  ask a "Choose" "$DEF_STYLE"
   case "$a" in 2) STYLE=ponytail ;; 3) STYLE=both ;; 4) STYLE=none ;; *) STYLE=caveman ;; esac
 fi
 case "$STYLE" in caveman|ponytail|both|none) ;; *) die "--style must be caveman, ponytail, both or none" ;; esac
 
 if [ -z "$WORKFLOW" ]; then
   info "Workflow: 1) BMAD Method (step by step, light)   2) GSD - Get Shit Done (parallel subagents, heavier)"
-  ask a "Choose" 1
+  DEF_WF=1; [ "$LAST_WORKFLOW" = "gsd" ] && DEF_WF=2
+  ask a "Choose" "$DEF_WF"
   case "$a" in 2) WORKFLOW=gsd ;; *) WORKFLOW=bmad ;; esac
 fi
 case "$WORKFLOW" in bmad) WF_NAME="BMAD" ;; gsd) WF_NAME="GSD" ;; *) die "--workflow must be bmad or gsd" ;; esac
 INIT_CMD="$WORKFLOW-init"
+printf 'LAST_AGENT=%q\nLAST_STYLE=%q\nLAST_WORKFLOW=%q\n' "$AGENT" "$STYLE" "$WORKFLOW" >"$CHOICES"
 [ "$WORKFLOW" = "gsd" ] && [ "$WEAK" -eq 1 ] && warn "GSD runs parallel subagents with big contexts; on this machine BMAD Quick Flow is faster."
 
 CLAUDE_DEFAULT_LOCAL=0
@@ -709,9 +720,10 @@ if (e.MODE === 'opencode') {
     save(e.CFG_FILE, c);
   }
 } else if (e.MODE === 'json-defaults') {
-  // Sets keys from DEFAULTS (JSON) only where the file does not have them yet: the user's own values win.
-  const c = load(e.CFG_FILE), d = JSON.parse(e.DEFAULTS);
+  // DEFAULTS (JSON): set only where missing, the user's own values win. OVERRIDE (JSON): always set (ours).
+  const c = load(e.CFG_FILE), d = JSON.parse(e.DEFAULTS || '{}');
   for (const k of Object.keys(d)) if (c[k] === undefined) c[k] = d[k];
+  Object.assign(c, JSON.parse(e.OVERRIDE || '{}'));
   save(e.CFG_FILE, c);
 } else if (e.MODE === 'claude') {
   const c = load(e.CFG_FILE);
@@ -916,10 +928,12 @@ else
   [ "$USE_CLAUDE" -eq 1 ] && GSD_FLAGS="--claude"
   [ "$USE_OC" -eq 1 ] && GSD_FLAGS="${GSD_FLAGS:+$GSD_FLAGS }--opencode"
   printf 'GSD_FLAGS=%q\n' "$GSD_FLAGS" >"$CONF_DIR/gsd.conf"
-  # Ollama serves one request at a time: run GSD plans one after another, every agent on the session model.
-  # /gsd-new-project offers these saved defaults; keys you set yourself are kept.
-  MODE=json-defaults CFG_FILE="${GSD_HOME:-$HOME}/.gsd/defaults.json" DEFAULTS='{"parallelization":false,"model_profile":"inherit"}' node "$CFG_JS" \
-    && ok "GSD defaults: sequential execution, local model for all agents" || warn "Could not write GSD defaults."
+  # Ollama serves one request at a time: run GSD plans one after another, every agent on the session model,
+  # no subagent timeout (GSD default: 5 min). Keys you set yourself are kept. context_window follows the model.
+  MODE=json-defaults CFG_FILE="${GSD_HOME:-$HOME}/.gsd/defaults.json" \
+    DEFAULTS='{"parallelization":false,"model_profile":"inherit","subagent_timeout":2147483647}' \
+    OVERRIDE="{\"context_window\":$MODEL_CTX}" node "$CFG_JS" \
+    && ok "GSD defaults: sequential, local model for all agents, context $MODEL_CTX, no subagent timeout" || warn "Could not write GSD defaults."
 
   cat >"$BIN_DIR/gsd-init" <<'EOF'
 #!/usr/bin/env bash

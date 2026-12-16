@@ -17,6 +17,8 @@ The installer asks three choices (Enter = default, the lightest option):
 | Agent style | **caveman** (short replies, fewer output tokens), **ponytail** (smallest code change), both, none | caveman |
 | Workflow | **BMAD Method** (step by step), **GSD** - Get Shit Done (parallel subagents) | BMAD |
 
+On a rerun, your last picks are the defaults (also with `--yes` / `-Yes`); flags still override them.
+
 Why these defaults: on a local model, generating output is the slow part, and caveman cuts it.
 GSD runs subagents in parallel with big contexts; Ollama here serves one request at a time, so they queue.
 
@@ -81,8 +83,9 @@ GSD runs subagents in parallel with big contexts; Ollama here serves one request
    - GSD: **`gsd-init [dir]`** installs GSD (`@opengsd/gsd-core`) into the project's `.claude/` and/or `.opencode/`.
      GSD needs Node 24+, so the setup installs that instead of 22. It also saves GSD defaults in
      `~/.gsd/defaults.json` for a local model: sequential execution (`parallelization: false`, Ollama serves one
-     request at a time) and `model_profile: inherit` (all agents use the local model). `/gsd-new-project` offers
-     them; keys you set yourself are kept.
+     request at a time), `model_profile: inherit` (all agents use the local model) and no subagent timeout
+     (GSD's default is 5 minutes). Keys you set yourself are kept. `context_window` is set to the model's real
+     context on every run (GSD assumes 200k otherwise).
 9. Linux only, optional: **colibri** (huge MoE models streamed from disk; experimental, slow).
 10. **Checks the installation** at the end: git, Node 22+ (24+ for GSD), Ollama server, the model, GPU use,
    Claude Code, OpenCode and its config, uv, the style plugins, bmad-init or gsd-init. Each line says ok or FAILED.

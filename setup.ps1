@@ -315,9 +315,15 @@ if ($DryRun) { Info 'Dry run: nothing was installed.'; exit 0 }
 # ================================================================ questions ===
 Step 'A few questions (Enter = default)'
 
+# The last run's picks are the defaults, so a rerun (also with -Yes) keeps them.
+$choicesFile = Join-Path $DataDir 'choices.json'
+$last = [pscustomobject]@{ agent = ''; style = ''; workflow = '' }
+if (Test-Path -LiteralPath $choicesFile) { try { $last = Get-Content -LiteralPath $choicesFile -Raw | ConvertFrom-Json } catch {} }
+
 if (-not $Agent) {
     Info 'Coding agent: 1) Claude Code   2) OpenCode   3) both'
     $defAgent = '3'; if ($Weak) { $defAgent = '2' }
+    switch ($last.agent) { 'claude' { $defAgent = '1' } 'opencode' { $defAgent = '2' } 'both' { $defAgent = '3' } }
     switch (Ask 'Choose' $defAgent) { '1' { $Agent = 'claude' } '2' { $Agent = 'opencode' } default { $Agent = 'both' } }
 }
 if (@('claude', 'opencode', 'both') -notcontains $Agent) { Die '-Agent must be claude, opencode or both' }
@@ -328,7 +334,9 @@ $UseOc     = $Agent -ne 'claude'
 # BMAD runs step by step (GSD's parallel subagents queue up on Ollama's single slot).
 if (-not $Style) {
     Info 'Agent style: 1) caveman (short replies, fewer tokens)   2) ponytail (smallest code change)   3) both   4) none'
-    switch (Ask 'Choose' '1') { '2' { $Style = 'ponytail' } '3' { $Style = 'both' } '4' { $Style = 'none' } default { $Style = 'caveman' } }
+    $defStyle = '1'
+    switch ($last.style) { 'ponytail' { $defStyle = '2' } 'both' { $defStyle = '3' } 'none' { $defStyle = '4' } }
+    switch (Ask 'Choose' $defStyle) { '2' { $Style = 'ponytail' } '3' { $Style = 'both' } '4' { $Style = 'none' } default { $Style = 'caveman' } }
 }
 if (@('caveman', 'ponytail', 'both', 'none') -notcontains $Style) { Die '-Style must be caveman, ponytail, both or none' }
 $Style = $Style.ToLower()
@@ -337,12 +345,14 @@ $UsePonytail = @('ponytail', 'both') -contains $Style
 
 if (-not $Workflow) {
     Info 'Workflow: 1) BMAD Method (step by step, light)   2) GSD - Get Shit Done (parallel subagents, heavier)'
-    switch (Ask 'Choose' '1') { '2' { $Workflow = 'gsd' } default { $Workflow = 'bmad' } }
+    $defWf = '1'; if ($last.workflow -eq 'gsd') { $defWf = '2' }
+    switch (Ask 'Choose' $defWf) { '2' { $Workflow = 'gsd' } default { $Workflow = 'bmad' } }
 }
 if (@('bmad', 'gsd') -notcontains $Workflow) { Die '-Workflow must be bmad or gsd' }
 $Workflow = $Workflow.ToLower()
 $WfName  = $Workflow.ToUpper()
 $InitCmd = "$Workflow-init"
+Write-Utf8NoBom $choicesFile ([ordered]@{ agent = $Agent.ToLower(); style = $Style; workflow = $Workflow } | ConvertTo-Json)
 if ($Workflow -eq 'gsd' -and $Weak) { Warn "GSD runs parallel subagents with big contexts; on this machine BMAD Quick Flow is faster." }
 
 $ClaudeDefaultLocal = $false
@@ -636,9 +646,10 @@ if (e.MODE === 'opencode') {
     save(e.CFG_FILE, c);
   }
 } else if (e.MODE === 'json-defaults') {
-  // Sets keys from DEFAULTS (JSON) only where the file does not have them yet: the user's own values win.
-  const c = load(e.CFG_FILE), d = JSON.parse(e.DEFAULTS);
+  // DEFAULTS (JSON): set only where missing, the user's own values win. OVERRIDE (JSON): always set (ours).
+  const c = load(e.CFG_FILE), d = JSON.parse(e.DEFAULTS || '{}');
   for (const k of Object.keys(d)) if (c[k] === undefined) c[k] = d[k];
+  Object.assign(c, JSON.parse(e.OVERRIDE || '{}'));
   save(e.CFG_FILE, c);
 } else if (e.MODE === 'claude') {
   const c = load(e.CFG_FILE);
@@ -849,11 +860,13 @@ exit $LASTEXITCODE
 } else {
     $flags = @(); if ($UseClaude) { $flags += '--claude' }; if ($UseOc) { $flags += '--opencode' }
     Write-Utf8NoBom (Join-Path $DataDir 'gsd.json') ([ordered]@{ flags = $flags } | ConvertTo-Json)
-    # Ollama serves one request at a time: run GSD plans one after another, every agent on the session model.
-    # /gsd-new-project offers these saved defaults; keys you set yourself are kept.
+    # Ollama serves one request at a time: run GSD plans one after another, every agent on the session model,
+    # no subagent timeout (GSD default: 5 min). Keys you set yourself are kept. context_window follows the model.
     $gsdHome = $env:GSD_HOME; if (-not $gsdHome) { $gsdHome = $env:USERPROFILE }
-    if ((Invoke-MergeConfig @{ MODE = 'json-defaults'; CFG_FILE = (Join-Path $gsdHome '.gsd\defaults.json'); DEFAULTS = '{"parallelization":false,"model_profile":"inherit"}' }) -eq 0) {
-        Ok 'GSD defaults: sequential execution, local model for all agents'
+    if ((Invoke-MergeConfig @{ MODE = 'json-defaults'; CFG_FILE = (Join-Path $gsdHome '.gsd\defaults.json');
+            DEFAULTS = '{"parallelization":false,"model_profile":"inherit","subagent_timeout":2147483647}';
+            OVERRIDE = "{`"context_window`":$ModelCtx}" }) -eq 0) {
+        Ok "GSD defaults: sequential, local model for all agents, context $ModelCtx, no subagent timeout"
     } else { Warn 'Could not write GSD defaults.' }
 
     Write-Utf8NoBom (Join-Path $DataDir 'gsd-init.ps1') @'
