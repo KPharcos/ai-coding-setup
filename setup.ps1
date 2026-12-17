@@ -236,7 +236,7 @@ $Catalog = @(
     [pscustomobject]@{ Tag = 'gpt-oss:20b';      Size = 14;  Kind = 'moe';   Think = 'low';  Desc = 'gpt-oss 20B - 16 GB machines, low reasoning effort' }
     [pscustomobject]@{ Tag = 'qwen3.5:9b';       Size = 6.6; Kind = 'dense'; Think = 'off';  Desc = 'Qwen3.5 9B - 8-12 GB GPU, thinking off' }
     [pscustomobject]@{ Tag = 'granite4:tiny-h';  Size = 4.2; Kind = 'moe';   Think = 'none'; Desc = 'Granite 4 Tiny 7B-A1B - weak PC, very fast on CPU' }
-    [pscustomobject]@{ Tag = 'granite4:micro-h'; Size = 1.9; Kind = 'small'; Think = 'none'; Desc = 'Granite 4 Micro 3B - 8 GB RAM minimum, Quick Flow only' }
+    [pscustomobject]@{ Tag = 'granite4:micro-h'; Size = 1.9; Kind = 'small'; Think = 'none'; Desc = 'Granite 4 Micro 3B - 8 GB RAM minimum, /bmad-build only' }
 )
 # Memory Ollama may use when a model is split between GPU and system RAM.
 $UsableGB = $VramGB + $RamGB * 0.75 - 2
@@ -319,7 +319,7 @@ $ModelThink = Get-Think $ModelTag
 if ($ModelTag -like 'granite4:*-h') { $ModelCtx = 65536 }
 $Weak = Get-Weak
 Ok "Model: $ModelTag  (context $ModelCtx tokens, thinking: $ModelThink, served as '$ModelAlias')"
-if ($Weak) { Warn 'Weak-machine mode: use OpenCode and a light workflow like BMAD Quick Flow (Claude Code wants 64k+ context).' }
+if ($Weak) { Warn 'Weak-machine mode: use OpenCode and a light workflow like BMAD's /bmad-build (Claude Code wants 64k+ context).' }
 
 if ($DryRun) { Info 'Dry run: nothing was installed.'; exit 0 }
 
@@ -358,7 +358,7 @@ if (@('bmad', 'gsd') -notcontains $Workflow) { Die '-Workflow must be bmad or gs
 $Workflow = $Workflow.ToLower()
 $WfName  = $Workflow.ToUpper()
 $InitCmd = "$Workflow-init"
-if ($Workflow -eq 'gsd' -and $Weak) { Warn "GSD runs parallel subagents with big contexts; on this machine BMAD Quick Flow is faster." }
+if ($Workflow -eq 'gsd' -and $Weak) { Warn "GSD runs parallel subagents with big contexts; on this machine BMAD's /bmad-build is faster." }
 
 $ClaudeDefaultLocal = $false
 $InstallVsExt = $false
@@ -375,15 +375,6 @@ if (-not $PSBoundParameters.ContainsKey('Context7Key')) {
 
 $WithExtras = -not $NoExtras
 if ($WithExtras) { $WithExtras = AskYN 'Install Cartographer (codebase map) and review-report (HTML diff walkthrough)?' $true }
-
-if ($Workflow -eq 'bmad') {
-    $defName = ''
-    if (Have 'git') { $defName = (& git config --global user.name 2>$null) }
-    if (-not $defName) { $defName = $env:USERNAME }
-    $BmadUser    = Ask 'Your name for BMAD agents' $defName
-    $BmadLang    = Ask 'Language the BMAD agents talk in' 'English'
-    $BmadDocLang = Ask 'Language of BMAD documents (PRD, stories...)' 'English'
-}
 
 $Projects = New-Object System.Collections.Generic.List[string]
 foreach ($p in $Project) { if ($p) { $Projects.Add($p) } }
@@ -745,8 +736,11 @@ claude --dangerously-skip-permissions %*
 # ================================================================ OpenCode ===
 if ($UseOc) {
     Step 'OpenCode'
-    if (-not (Have 'opencode')) { Run 'npm.cmd' @('install', '-g', 'opencode-ai@latest') -Quiet | Out-Null; Update-SessionPath }
-    if (-not (Have 'opencode')) { Die 'OpenCode install failed (npm global folder not on PATH?).' }
+    # Runs, not just exists: npm 12+ skips install scripts by default (its postinstall fetches the binary),
+    # which leaves a dead 'opencode' shim. Older npm ignores --allow-scripts with a warning.
+    function OcWorks { (Have 'opencode') -and [bool](& opencode --version 2>$null) }
+    if (-not (OcWorks)) { Run 'npm.cmd' @('install', '-g', '--allow-scripts=opencode-ai', 'opencode-ai@latest') -Quiet | Out-Null; Update-SessionPath }
+    if (-not (OcWorks)) { Die 'OpenCode install failed (npm global folder not on PATH?).' }
     Ok "OpenCode $(& opencode --version 2>$null | Select-Object -First 1)"
     Invoke-MergeConfig @{ MODE = 'opencode'; CFG_FILE = $OcConfig; OLLAMA_URL = $OllamaUrl; MODEL_ALIAS = $ModelAlias;
         MODEL_LABEL = "$ModelTag (local)"; CTX = "$ModelCtx"; THINK = $ModelThink; C7_URL = $Context7Url; C7_KEY = $Context7Key } | Out-Null
@@ -849,18 +843,18 @@ if ($WithExtras) {
 Step $WfName
 if ($Workflow -eq 'bmad') {
     $tools = @(); if ($UseClaude) { $tools += 'claude-code' }; if ($UseOc) { $tools += 'opencode' }
-    $bmadConf = [ordered]@{ tools = ($tools -join ','); user = $BmadUser; lang = $BmadLang; docLang = $BmadDocLang }
+    $bmadConf = [ordered]@{ tools = ($tools -join ',') }
     Write-Utf8NoBom (Join-Path $DataDir 'bmad.json') ($bmadConf | ConvertTo-Json)
 
+    # Pinned to major 7: v7 dropped v6's flags (--user-name, languages), the agent asks those in 'bmad setup'.
     Write-Utf8NoBom (Join-Path $DataDir 'bmad-init.ps1') @'
-# Install or update BMAD Method (bmm module) in a project. Usage: bmad-init [dir]
+# Install or update BMAD Method (method module) in a project. Usage: bmad-init [dir]
 param([string]$Dir = (Get-Location).Path)
 $conf = Get-Content (Join-Path $env:LOCALAPPDATA 'ai-coding-setup\bmad.json') -Raw | ConvertFrom-Json
 $Dir = (Resolve-Path -LiteralPath $Dir).Path
 Write-Host "BMAD -> $Dir (tools: $($conf.tools))"
-& npx.cmd -y bmad-method@latest install --directory $Dir --modules bmm --tools $conf.tools `
-    --user-name $conf.user --communication-language $conf.lang --document-output-language $conf.docLang --yes
-if ($LASTEXITCODE -eq 0) { Write-Host "Done. Start your agent in $Dir and ask for: bmad-help" }
+& npx.cmd -y bmad-method@7 install --directory $Dir --modules method --tools $conf.tools --yes
+if ($LASTEXITCODE -eq 0) { Write-Host "Done. Start your agent in $Dir and say: bmad setup" }
 exit $LASTEXITCODE
 '@
 } else {
@@ -944,9 +938,9 @@ if ($UseClaude) { Info "Claude Code: run 'claude-local' in a project folder (VS 
 if ($UseOc)     { Info "OpenCode   : run 'opencode' in a project folder" }
 Info "Style      : $Style"
 if ($Workflow -eq 'bmad') {
-    Info "BMAD       : 'bmad-init' in a project folder, then ask the agent for 'bmad-help'"
-    if ($Weak) { Info 'Weak PC    : prefer OpenCode; in BMAD use Quick Flow (quick-spec, quick-dev) only.' }
-    Info 'Tips       : use the Quick Flow track, one fresh chat per story, keep stories small.'
+    Info "BMAD       : 'bmad-init' in a project folder, then say 'bmad setup' to the agent"
+    if ($Weak) { Info 'Weak PC    : prefer OpenCode; in BMAD use /bmad-build for small changes only.' }
+    Info 'Tips       : small changes: /bmad-build <what to change>; one fresh chat per story, keep stories small.'
 } else {
     Info "GSD        : 'gsd-init' in a project folder, then run /gsd-new-project (or /gsd-onboard)"
     if ($Weak) { Info 'Weak PC    : prefer OpenCode and keep GSD phases small.' }

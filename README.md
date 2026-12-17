@@ -37,7 +37,7 @@ GSD runs subagents in parallel with big contexts; Ollama here serves one request
    | `gpt-oss:20b` | 14 GB | low | 16 GB RAM + 8 GB GPU |
    | `qwen3.5:9b` | 6.6 GB | off | 8-12 GB GPU |
    | `granite4:tiny-h` | 4.2 GB | none | weak PC: 16-24 GB RAM, no GPU |
-   | `granite4:micro-h` | 1.9 GB | none | 8-12 GB RAM, Quick Flow only |
+   | `granite4:micro-h` | 1.9 GB | none | 8-12 GB RAM, `/bmad-build` only |
 
    A model that fits fully in VRAM wins over a bigger one split onto the CPU (speed first).
    You can accept the pick, choose another number, or type any Ollama tag.
@@ -80,7 +80,7 @@ GSD runs subagents in parallel with big contexts; Ollama here serves one request
      (it remembers them in `style.conf` / `style.txt`). Plugins you installed yourself are left alone.
 7. Installs **Cartographer** and **review-report** (Claude Code plugins; skill folders for OpenCode).
 8. Creates the **workflow helper**, and optionally runs it for the projects you name:
-   - BMAD: **`bmad-init [dir]`** installs BMAD Method (bmm module) into a project.
+   - BMAD: **`bmad-init [dir]`** installs BMAD Method v7 (method module) into a project; name and languages are asked by `bmad setup`.
    - GSD: **`gsd-init [dir]`** installs GSD (`@opengsd/gsd-core`) into the project's `.claude/` and/or `.opencode/`.
      GSD needs Node 24+, so the setup installs that instead of 22. It also saves GSD defaults in
      `~/.gsd/defaults.json` for a local model: sequential execution (`parallelization: false`, Ollama serves one
@@ -100,10 +100,10 @@ BMAD:
 cd my-project
 bmad-init                 # once per project
 claude-local              # or: opencode
-> bmad-help
+> bmad setup
 ```
 
-Tips: use the Quick Flow track, start a fresh chat per story, keep stories small.
+Tips: small changes go to `/bmad-build <what to change>`; start a fresh chat per story, keep stories small.
 
 GSD:
 
