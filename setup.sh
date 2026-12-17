@@ -836,7 +836,7 @@ if [ "$USE_OC" -eq 1 ]; then
     hash -r
   fi
   oc_v2 || die "OpenCode 2 install failed. 'opencode' is $(command -v opencode || echo missing): $(opencode --version 2>&1 | head -1). Remove an older OpenCode, or put npm's global bin first on PATH."
-  ok "OpenCode $(opencode --version 2>/dev/null | head -1)"
+  ok "OpenCode $(opencode --version 2>/dev/null | head -1 | sed "s/^opencode //")"
   MODE=opencode CFG_FILE="$OC_CONFIG" OLLAMA_URL="$OLLAMA_URL" MODEL_ALIAS="$MODEL_ALIAS" \
     MODEL_LABEL="$MODEL_TAG (local)" CTX="$MODEL_CTX" THINK="$MODEL_THINK" C7_URL="$CONTEXT7_URL" C7_KEY="$C7_KEY" node "$CFG_JS"
   ok "Configured $OC_CONFIG (Ollama provider, default model, Context7, all permissions, Code Mode off)"

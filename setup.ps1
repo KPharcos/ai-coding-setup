@@ -754,7 +754,7 @@ if ($UseOc) {
         Run 'npm.cmd' @('install', '-g', '--allow-scripts=@opencode/cli', '@opencode/cli@2') -Quiet | Out-Null; Update-SessionPath
     }
     if (-not (Test-OcV2)) { Die "OpenCode 2 install failed. 'opencode' is $((Get-Command opencode -ErrorAction SilentlyContinue).Source): $(& opencode --version 2>&1 | Select-Object -First 1). Remove an older OpenCode, or put npm's global folder first on PATH." }
-    Ok "OpenCode $(& opencode --version 2>$null | Select-Object -First 1)"
+    Ok "OpenCode $((& opencode --version 2>$null | Select-Object -First 1) -replace '^opencode ', '')"
     Invoke-MergeConfig @{ MODE = 'opencode'; CFG_FILE = $OcConfig; OLLAMA_URL = $OllamaUrl; MODEL_ALIAS = $ModelAlias;
         MODEL_LABEL = "$ModelTag (local)"; CTX = "$ModelCtx"; THINK = $ModelThink; C7_URL = $Context7Url; C7_KEY = $Context7Key } | Out-Null
     Ok "Configured $OcConfig (Ollama provider, default model, Context7, all permissions, Code Mode off)"
