@@ -15,7 +15,7 @@ The installer asks three choices (Enter = default, the lightest option):
 |---|---|---|
 | Coding agent | Claude Code, OpenCode, both | both (OpenCode on weak PCs) |
 | Agent style | **caveman** (short replies, fewer output tokens), **ponytail** (smallest code change), both, none | caveman |
-| Workflow | **BMAD Method** (step by step), **GSD** - Get Shit Done (parallel subagents) | BMAD |
+| Workflow | **BMAD Method** (step by step), **GSD** - Get Shit Done (parallel subagents), both | BMAD |
 
 On a rerun, your last picks are the defaults (also with `--yes` / `-Yes`), the model included, so nothing new
 is downloaded; flags still override them.
@@ -37,7 +37,7 @@ GSD runs subagents in parallel with big contexts; Ollama here serves one request
    | `gpt-oss:20b` | 14 GB | low | 16 GB RAM + 8 GB GPU |
    | `qwen3.5:9b` | 6.6 GB | off | 8-12 GB GPU |
    | `granite4:tiny-h` | 4.2 GB | none | weak PC: 16-24 GB RAM, no GPU |
-   | `granite4:micro-h` | 1.9 GB | none | 8-12 GB RAM, Quick Flow only |
+   | `granite4:micro-h` | 1.9 GB | none | 8-12 GB RAM, `/bmad-build` only |
 
    A model that fits fully in VRAM wins over a bigger one split onto the CPU (speed first).
    You can accept the pick, choose another number, or type any Ollama tag.
@@ -47,7 +47,8 @@ GSD runs subagents in parallel with big contexts; Ollama here serves one request
    the install command for your distro (or the download page on Windows), and asks whether to go on
    with CPU only; the model is then sized for the CPU. Install the driver, reboot and rerun for GPU speed.
 2. Installs **Ollama**, tunes it for speed (flash attention, q8 KV cache, model kept loaded, one slot),
-   pulls the model and creates the alias **`local-coder`** with a fixed context.
+   pulls the model and creates the alias **`local-coder`** with a fixed context. On a rerun with the same
+   settings it skips this (Linux: no sudo prompt, no service restart, the loaded model stays).
    Then a **BMAD check** runs: does the model call tools, how many tokens/s does it make, and how much
    of it sits on the GPU. **Under 10 tokens/s it switches automatically** (asks first, `--yes` accepts):
    first the same model with a 32k context (if it spills out of VRAM), then the next faster model that fits,
@@ -56,7 +57,8 @@ GSD runs subagents in parallel with big contexts; Ollama here serves one request
    On weak machines it suggests OpenCode (Claude Code's own prompt needs 64k+ context).
 3. Installs **Claude Code** and/or **OpenCode**, points them at `local-coder` and switches thinking off.
    - Claude Code: `claude-local` launcher (plain `claude` keeps the Anthropic login, unless you choose otherwise).
-   - OpenCode: `~/.config/opencode/opencode.json` (existing settings are kept, `.bak` backup).
+   - OpenCode: **V2** from npm `@opencode/cli@2` (V1 `opencode-ai` is legacy; an npm-installed V1 is replaced).
+     Config in `~/.config/opencode/opencode.json` (existing settings are kept, `.bak` backup).
    - **All permissions by default**, no prompts: `claude-local` runs with `--dangerously-skip-permissions`
      (and `defaultMode: bypassPermissions` if local is your default); OpenCode gets an allow-all rule.
      Your own OpenCode rules stay after it and still win.
@@ -69,7 +71,7 @@ GSD runs subagents in parallel with big contexts; Ollama here serves one request
    Ollama (`OLLAMA_LOAD_TIMEOUT=0`, `OLLAMA_KEEP_ALIVE=-1`), OpenCode (request, header and SSE chunk
    timeouts at the maximum, about 24 days), Claude Code (API, stream idle, subagent, Bash and MCP timeouts).
    Note: a command that never ends (e.g. a dev server) is not stopped by the agent either; press Esc / Ctrl+C.
-5. Adds the **Context7** MCP server (API key optional).
+5. Adds the **Context7** MCP server (API key optional; typing it is not shown).
 6. Installs the **agent style** you picked:
    - caveman (pinned to release `v5.1.0`, normal level): Claude Code plugin `caveman@caveman`; for OpenCode the
      caveman installer (`npx github:JuliusBrussee/caveman#v5.1.0 -- --only opencode`), which adds a `plugin`
@@ -79,9 +81,9 @@ GSD runs subagents in parallel with big contexts; Ollama here serves one request
    - Rerun with another style: the style plugins the setup installed earlier and you no longer pick are removed
      (it remembers them in `style.conf` / `style.txt`). Plugins you installed yourself are left alone.
 7. Installs **Cartographer** and **review-report** (Claude Code plugins; skill folders for OpenCode).
-8. Creates the **workflow helper**, and optionally runs it for the projects you name:
-   - BMAD: **`bmad-init [dir]`** installs BMAD Method (bmm module) into a project.
-   - GSD: **`gsd-init [dir]`** installs GSD (`@opengsd/gsd-core`) into the project's `.claude/` and/or `.opencode/`.
+8. Creates the **workflow helper** (both with `--workflow both`), and optionally runs it for the projects you name:
+   - BMAD: **`bmad-init [dir]`** installs BMAD Method v7 (method module) into a project; name and languages are asked by `bmad setup`.
+   - GSD: **`gsd-init [dir]`** installs GSD (`@opengsd/gsd-core@1`) into the project's `.claude/` and/or `.opencode/`.
      GSD needs Node 24+, so the setup installs that instead of 22. It also saves GSD defaults in
      `~/.gsd/defaults.json` for a local model: sequential execution (`parallelization: false`, Ollama serves one
      request at a time), `model_profile: inherit` (all agents use the local model) and no subagent timeout
@@ -100,10 +102,10 @@ BMAD:
 cd my-project
 bmad-init                 # once per project
 claude-local              # or: opencode
-> bmad-help
+> bmad setup
 ```
 
-Tips: use the Quick Flow track, start a fresh chat per story, keep stories small.
+Tips: small changes go to `/bmad-build <what to change>`; start a fresh chat per story, keep stories small.
 
 GSD:
 
@@ -125,6 +127,12 @@ model memory (through `--dry-run`, for both scripts).
 
 GitHub Actions (`.github/workflows/check.yml`) runs the same checks on Linux, and on Windows it parses
 `setup.ps1` with Windows PowerShell 5.1 and runs its dry run, including model memory.
+
+`bash tests/smoke.sh` (network, about 30 s, no sudo) installs what the setup installs from npm into a temp
+folder and runs it: `bmad-init`, `gsd-init`, OpenCode and the config the setup writes. GitHub Actions
+(`.github/workflows/smoke.yml`) runs it every Monday on the newest Node and npm, so an upstream release that
+breaks the setup shows up even when nothing here changed. BMAD, GSD and OpenCode are pinned to their major
+version; a new major is a deliberate upgrade: bump the pin, run the smoke test.
 
 ## Requirements
 

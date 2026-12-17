@@ -47,13 +47,15 @@ q_sh() {  # q_sh "VAR=value ..." -> "style workflow init" or "die"
   bash -c "set -euo pipefail; info(){ :; }; warn(){ :; }; die(){ echo die; exit 1; }
     ask(){ printf -v \"\$1\" '%s' \"\$3\"; }
     STYLE=''; WORKFLOW=''; WEAK=0; LAST_STYLE=''; LAST_WORKFLOW=''; $1
-    . '$T/q.sh'; echo \"\$STYLE \$WORKFLOW \$INIT_CMD\""
+    . '$T/q.sh'; echo \"\$STYLE \$WORKFLOW \$INIT_CMDS\""
 }
 check "defaults are caveman + bmad" "caveman bmad bmad-init" "$(q_sh '')"
 check "last picks are the defaults" "ponytail gsd gsd-init" "$(q_sh 'LAST_STYLE=ponytail LAST_WORKFLOW=gsd')"
 check "flags beat last picks" "none bmad bmad-init" "$(q_sh 'STYLE=none WORKFLOW=bmad LAST_STYLE=both LAST_WORKFLOW=gsd')"
 check "bad --style stops" "die" "$(q_sh 'STYLE=bad')"
 check "bad --workflow stops" "die" "$(q_sh 'WORKFLOW=x')"
+check "--workflow both makes both helpers" "caveman both bmad-init gsd-init" "$(q_sh 'WORKFLOW=both')"
+check "both from last run is the default" "caveman both bmad-init gsd-init" "$(q_sh 'LAST_WORKFLOW=both')"
 
 echo "Style plugin removal (setup.sh)"
 cut_out setup.sh '^style_on\(\)' '^echo "\$STYLE_WANT" >"\$STYLE_STATE"' >"$T/r.sh"
@@ -94,19 +96,21 @@ function Write-Utf8NoBom($p, $t) { [IO.File]::WriteAllText($p, $t) }
 function Run($Exe, $Arguments, [switch]$Quiet) { $script:calls += "$Exe $($Arguments -join ' ')"; 0 }
 function Invoke-MergeConfig($v) { $script:calls += "merge $($v.MODE) $($v.REMOVE) $($v.PLUGIN)"; 0 }
 $Weak = $false
-$Style = ''; $Workflow = ''; $last = [pscustomobject]@{ style = ''; workflow = '' }; . "$T/q.ps1"; "1 $Style $Workflow $InitCmd"
+$Style = ''; $Workflow = ''; $last = [pscustomobject]@{ style = ''; workflow = '' }; . "$T/q.ps1"; "1 $Style $Workflow $($InitCmds -join ' ')"
 $Style = ''; $Workflow = ''; $last = [pscustomobject]@{ style = 'both'; workflow = 'gsd' }; . "$T/q.ps1"; "2 $Style $Workflow"
 $Style = 'PONYTAIL'; $Workflow = 'GSD'; . "$T/q.ps1"; "3 $Style $Workflow"
 try { $Style = 'bad'; . "$T/q.ps1"; '4 no-stop' } catch { '4 stopped' }
 $DataDir = $T; $OcConfig = 'x'; $CavemanRef = 'v'; $UseClaude = $true; $UseOc = $true; $Style = 'ponytail'; $script:calls = @()
 Set-Content "$T/style.txt" 'claude:caveman oc:caveman claude:ponytail oc:ponytail'
 . "$T/r.ps1"; "5 $($script:calls -join ';') | $(Get-Content "$T/style.txt" -Raw)"
+$Style = ''; $Workflow = ''; $last = [pscustomobject]@{ style = ''; workflow = 'both' }; . "$T/q.ps1"; "6 $Workflow $($InitCmds -join ' ')"
 PS
   out=$(pwsh -NoProfile -File "$T/t.ps1" "$T")
   check "PS1 defaults" "1 caveman bmad bmad-init" "$(sed -n 1p <<<"$out")"
   check "PS1 last picks are the defaults" "2 both gsd" "$(sed -n 2p <<<"$out")"
   check "PS1 flags are lowercased" "3 ponytail gsd" "$(sed -n 3p <<<"$out")"
   check "PS1 bad -Style stops" "4 stopped" "$(sed -n 4p <<<"$out")"
+  check "PS1 both from last run makes both helpers" "6 both bmad-init gsd-init" "$(grep "^6 " <<<"$out")"
   check "PS1 switch to ponytail removes only caveman" \
     "5 claude plugin uninstall caveman@caveman;npx.cmd -y github:JuliusBrussee/caveman#v -- --uninstall --non-interactive | claude:ponytail oc:ponytail" \
     "$(sed -n 5p <<<"$out")"

@@ -14,7 +14,7 @@
 #    -y, --yes                 accept all defaults (non-interactive)
 #    --agent claude|opencode|both
 #    --style caveman|ponytail|both|none   agent style (default caveman)
-#    --workflow bmad|gsd       project workflow (default bmad)
+#    --workflow bmad|gsd|both  project workflow (default bmad)
 #    --model <ollama-tag>      skip auto selection, use this model
 #    --project <dir>           install the workflow into this project (repeatable)
 #    --context7-key <key>      Context7 API key (optional, higher rate limits)
@@ -83,11 +83,13 @@ TTY_OK=0
 if [ "$ASSUME_YES" -eq 0 ] && [ -r /dev/tty ] && { : </dev/tty; } 2>/dev/null; then TTY_OK=1; fi
 
 # ask VAR "Question" "default"
-ask() {
-  local __var="$1" __q="$2" __def="${3:-}" __ans=""
+ask() {  # ask VAR "question" [default] [secret]   (secret: typing is not shown)
+  local __var="$1" __q="$2" __def="${3:-}" __ans="" __s=""
+  [ "${4:-}" = secret ] && __s="-s"
   if [ "$TTY_OK" -eq 1 ]; then
     if [ -n "$__def" ]; then printf '    %s [%s]: ' "$__q" "$__def"; else printf '    %s: ' "$__q"; fi
-    IFS= read -r __ans </dev/tty || true
+    IFS= read -r ${__s:+"$__s"} __ans </dev/tty || true
+    [ -n "$__s" ] && echo
   fi
   [ -z "$__ans" ] && __ans="$__def"
   printf -v "$__var" '%s' "$__ans"
@@ -238,7 +240,7 @@ CATALOG=(
   "gpt-oss:20b|14|moe|low|gpt-oss 20B - 16 GB machines, low reasoning effort"
   "qwen3.5:9b|6.6|dense|off|Qwen3.5 9B - 8-12 GB GPU, thinking off"
   "granite4:tiny-h|4.2|moe|none|Granite 4 Tiny 7B-A1B - weak PC, very fast on CPU"
-  "granite4:micro-h|1.9|small|none|Granite 4 Micro 3B - 8 GB RAM minimum, Quick Flow only"
+  "granite4:micro-h|1.9|small|none|Granite 4 Micro 3B - 8 GB RAM minimum, /bmad-build only"
 )
 
 # Memory Ollama may use when the model is split between GPU and system RAM.
@@ -258,7 +260,7 @@ fit_text() {
   case "$1" in
     fast) echo "fast (all on GPU)" ;;
     ok)   echo "ok (CPU/GPU split)" ;;
-    slow) echo "slow (CPU)" ;;
+    slow) echo "slow (spills to CPU)" ;;
     disk) echo "not enough disk" ;;
     *)    echo "too big" ;;
   esac
@@ -344,7 +346,7 @@ MODEL_THINK=$(think_of "$MODEL_TAG")
 [[ "$MODEL_TAG" == granite4:*-h ]] && MODEL_CTX=65536
 WEAK=$(weak_of)
 ok "Model: $MODEL_TAG  (context ${MODEL_CTX} tokens, thinking: $MODEL_THINK, served as '$MODEL_ALIAS')"
-[ "$WEAK" -eq 1 ] && warn "Weak-machine mode: use OpenCode and a light workflow like BMAD Quick Flow (Claude Code wants 64k+ context)."
+[ "$WEAK" -eq 1 ] && warn "Weak-machine mode: use OpenCode and a light workflow like BMAD's /bmad-build (Claude Code wants 64k+ context)."
 
 if [ "$DRY_RUN" -eq 1 ]; then
   info "Dry run: nothing was installed."
@@ -378,14 +380,19 @@ fi
 case "$STYLE" in caveman|ponytail|both|none) ;; *) die "--style must be caveman, ponytail, both or none" ;; esac
 
 if [ -z "$WORKFLOW" ]; then
-  info "Workflow: 1) BMAD Method (step by step, light)   2) GSD - Get Shit Done (parallel subagents, heavier)"
-  DEF_WF=1; [ "$LAST_WORKFLOW" = "gsd" ] && DEF_WF=2
+  info "Workflow: 1) BMAD Method (step by step, light)   2) GSD - Get Shit Done (parallel subagents, heavier)   3) both"
+  DEF_WF=1; [ "$LAST_WORKFLOW" = "gsd" ] && DEF_WF=2; [ "$LAST_WORKFLOW" = "both" ] && DEF_WF=3
   ask a "Choose" "$DEF_WF"
-  case "$a" in 2) WORKFLOW=gsd ;; *) WORKFLOW=bmad ;; esac
+  case "$a" in 2) WORKFLOW=gsd ;; 3) WORKFLOW=both ;; *) WORKFLOW=bmad ;; esac
 fi
-case "$WORKFLOW" in bmad) WF_NAME="BMAD" ;; gsd) WF_NAME="GSD" ;; *) die "--workflow must be bmad or gsd" ;; esac
-INIT_CMD="$WORKFLOW-init"
-[ "$WORKFLOW" = "gsd" ] && [ "$WEAK" -eq 1 ] && warn "GSD runs parallel subagents with big contexts; on this machine BMAD Quick Flow is faster."
+case "$WORKFLOW" in
+  bmad) WF_NAME="BMAD"; INIT_CMDS="bmad-init" ;;
+  gsd)  WF_NAME="GSD"; INIT_CMDS="gsd-init" ;;
+  both) WF_NAME="BMAD + GSD"; INIT_CMDS="bmad-init gsd-init" ;;
+  *) die "--workflow must be bmad, gsd or both" ;;
+esac
+wf_has() { [ "$WORKFLOW" = both ] || [ "$WORKFLOW" = "$1" ]; }
+wf_has gsd && [ "$WEAK" -eq 1 ] && warn "GSD runs parallel subagents with big contexts; on this machine BMAD's /bmad-build is faster."
 
 CLAUDE_DEFAULT_LOCAL=0
 if [ "$USE_CLAUDE" -eq 1 ]; then
@@ -395,22 +402,15 @@ fi
 
 if [ "$C7_KEY_SET" -eq 0 ]; then
   info "Context7 works without a key (lower rate limit). Free key: https://context7.com/dashboard"
-  ask C7_KEY "Context7 API key (Enter = none)" ""
+  ask C7_KEY "Context7 API key (Enter = none, typing is hidden)" "" secret
 fi
 
 if [ "$WITH_EXTRAS" -eq 1 ]; then
   ask_yn "Install Cartographer (codebase map) and review-report (HTML diff walkthrough)?" y || WITH_EXTRAS=0
 fi
 
-if [ "$WORKFLOW" = "bmad" ]; then
-  DEF_NAME=$(git config --global user.name 2>/dev/null || true); [ -z "$DEF_NAME" ] && DEF_NAME="${USER:-developer}"
-  ask BMAD_USER "Your name for BMAD agents" "$DEF_NAME"
-  ask BMAD_LANG "Language the BMAD agents talk in" "English"
-  ask BMAD_DOC_LANG "Language of BMAD documents (PRD, stories...)" "English"
-fi
-
 if [ "${#PROJECTS[@]}" -eq 0 ] && [ "$TTY_OK" -eq 1 ]; then
-  info "$WF_NAME is installed per project. You can also do it later with: $INIT_CMD <dir>"
+  info "$WF_NAME is installed per project. You can also do it later with: ${INIT_CMDS// / <dir>, } <dir>"
   while true; do
     ask p "Project folder to set up now (Enter = done)" ""
     [ -z "$p" ] && break
@@ -465,7 +465,7 @@ have python3 || warn "python3 still missing; Cartographer needs uv or python3."
 export PATH="$BIN_DIR:$PATH"
 
 # ---------------------------------------------------------------- Node.js ---
-NODE_MIN=22; [ "$WORKFLOW" = "gsd" ] && NODE_MIN=24  # GSD needs Node 24+
+NODE_MIN=22; wf_has gsd && NODE_MIN=24  # GSD needs Node 24+
 step "Node.js ($NODE_MIN+ needed by $WF_NAME and review-report)"
 node_major() { local m; m=$(node -v 2>/dev/null | sed 's/^v//; s/\..*//'); echo "${m:-0}"; }
 NODE_MAJOR=$(node_major 2>/dev/null || true)
@@ -499,28 +499,38 @@ ok "Ollama $(ollama --version 2>&1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | tail -1
 # loaded between requests (no reload pauses), one request slot (all memory for one context).
 # No timeouts: model loads may take as long as needed, the model never unloads by itself.
 OLLAMA_TUNING=(OLLAMA_FLASH_ATTENTION=1 OLLAMA_KV_CACHE_TYPE=q8_0 OLLAMA_KEEP_ALIVE=-1 OLLAMA_LOAD_TIMEOUT=0 OLLAMA_NUM_PARALLEL=1 OLLAMA_MAX_LOADED_MODELS=1)
+OLLAMA_SVC=0
 if have systemctl && systemctl list-unit-files ollama.service >/dev/null 2>&1 && [ -n "$SUDO$( [ "$(id -u)" -eq 0 ] && echo root)" ]; then
   OVR=/etc/systemd/system/ollama.service.d/ai-coding-setup.conf
-  $SUDO mkdir -p "$(dirname "$OVR")"
-  {
-    printf '[Service]\n'
-    for kv in "${OLLAMA_TUNING[@]}"; do printf 'Environment="%s"\n' "$kv"; done
-  } | $SUDO tee "$OVR" >/dev/null
-  $SUDO systemctl daemon-reload
-  $SUDO systemctl enable --now ollama >/dev/null 2>&1 || true
-  $SUDO systemctl restart ollama
-  ok "Ollama service tuned (speed settings, no load timeout, model stays loaded)"
+  OVR_WANT=$(printf '[Service]\n'; for kv in "${OLLAMA_TUNING[@]}"; do printf 'Environment="%s"\n' "$kv"; done)
+  # Same settings and running: no sudo prompt, no restart (a restart unloads the model).
+  if [ "$(cat "$OVR" 2>/dev/null)" = "$OVR_WANT" ] && systemctl is-active --quiet ollama; then
+    ok "Ollama service already tuned (speed settings, no load timeout, model stays loaded)"
+  else
+    $SUDO mkdir -p "$(dirname "$OVR")"
+    printf '%s\n' "$OVR_WANT" | $SUDO tee "$OVR" >/dev/null
+    $SUDO systemctl daemon-reload
+    $SUDO systemctl enable --now ollama >/dev/null 2>&1 || true
+    $SUDO systemctl restart ollama
+    ok "Ollama service tuned (speed settings, no load timeout, model stays loaded)"
+  fi
+  OLLAMA_SVC=1
 fi
 
 ollama_up() { curl -fsS "$OLLAMA_URL/api/version" >/dev/null 2>&1; }
-if ! ollama_up; then
+# The service needs a moment after restart: starting our own server then would grab the port
+# and put models in ~/.ollama, which the service never sees (lost after reboot).
+if [ "$OLLAMA_SVC" -eq 0 ] && ! ollama_up; then
   info "Starting 'ollama serve' in the background"
   env "${OLLAMA_TUNING[@]}" nohup ollama serve >"$DATA_DIR/ollama-serve.log" 2>&1 &
 fi
 waited=0
 until ollama_up; do
   sleep 1; waited=$((waited+1))
-  [ $((waited % 30)) -eq 0 ] && info "Still waiting for Ollama (${waited}s, no time limit; Ctrl+C to stop)..."
+  if [ $((waited % 30)) -eq 0 ]; then
+    info "Still waiting for Ollama (${waited}s, no time limit; Ctrl+C to stop)..."
+    [ "$OLLAMA_SVC" -eq 1 ] && info "The service may be failing: journalctl -u ollama -n 30"
+  fi
 done
 ok "Ollama server running"
 
@@ -813,16 +823,23 @@ EOF
 fi
 
 # ----------------------------------------------------------------- OpenCode ---
+OC_PKG="@opencode/cli@2"
+oc_v2() { grep -qE '^(opencode )?v?2\.' <<<"$(opencode --version 2>/dev/null)"; }
 if [ "$USE_OC" -eq 1 ]; then
   step "OpenCode"
-  if ! have opencode; then
+  # V2 lives in @opencode/cli (opencode-ai is legacy V1); pinned to the major so a V3 cannot break the setup.
+  # Runs, not just exists: npm 12+ skips install scripts by default, which leaves a dead 'opencode' shim.
+  if ! oc_v2; then
     # Distro Node keeps npm's global folder root-owned (/usr): install per user then (bin -> ~/.local/bin)
-    if [ -w "$(npm config get prefix)/lib" ]; then npm install -g opencode-ai@latest >/dev/null
-    else npm install -g --prefix "$HOME/.local" opencode-ai@latest >/dev/null; fi
+    NPM_G=(-g); [ -w "$(npm config get prefix)/lib" ] || NPM_G=(-g --prefix "$HOME/.local")
+    # V1 and V2 both own the 'opencode' command; take out a V1 that npm installed.
+    npm uninstall "${NPM_G[@]}" opencode-ai >/dev/null 2>&1 || true
+    # Its postinstall fetches the binary; older npm ignores --allow-scripts with a warning.
+    npm install "${NPM_G[@]}" --allow-scripts="${OC_PKG%@*}" "$OC_PKG" >/dev/null
     hash -r
   fi
-  have opencode || die "OpenCode install failed (npm global bin not on PATH?)."
-  ok "OpenCode $(opencode --version 2>/dev/null | head -1)"
+  oc_v2 || die "OpenCode 2 install failed. 'opencode' is $(command -v opencode || echo missing): $(opencode --version 2>&1 | head -1). Remove an older OpenCode, or put npm's global bin first on PATH."
+  ok "OpenCode $(opencode --version 2>/dev/null | head -1 | sed "s/^opencode //")"
   MODE=opencode CFG_FILE="$OC_CONFIG" OLLAMA_URL="$OLLAMA_URL" MODEL_ALIAS="$MODEL_ALIAS" \
     MODEL_LABEL="$MODEL_TAG (local)" CTX="$MODEL_CTX" THINK="$MODEL_THINK" C7_URL="$CONTEXT7_URL" C7_KEY="$C7_KEY" node "$CFG_JS"
   ok "Configured $OC_CONFIG (Ollama provider, default model, Context7, all permissions, Code Mode off)"
@@ -912,33 +929,27 @@ fi
 
 # ---------------------------------------------------------------- workflow ---
 step "$WF_NAME"
-if [ "$WORKFLOW" = "bmad" ]; then
+if wf_has bmad; then
   BMAD_TOOLS=""
   [ "$USE_CLAUDE" -eq 1 ] && BMAD_TOOLS="claude-code"
   [ "$USE_OC" -eq 1 ] && BMAD_TOOLS="${BMAD_TOOLS:+$BMAD_TOOLS,}opencode"
-  {
-    printf 'BMAD_TOOLS=%q\n' "$BMAD_TOOLS"
-    printf 'BMAD_USER=%q\n' "$BMAD_USER"
-    printf 'BMAD_LANG=%q\n' "$BMAD_LANG"
-    printf 'BMAD_DOC_LANG=%q\n' "$BMAD_DOC_LANG"
-  } >"$CONF_DIR/bmad.conf"
+  printf 'BMAD_TOOLS=%q\n' "$BMAD_TOOLS" >"$CONF_DIR/bmad.conf"
 
+  # Pinned to major 7: v7 dropped v6's flags (--user-name, languages), the agent asks those in 'bmad setup'.
   cat >"$BIN_DIR/bmad-init" <<'EOF'
 #!/usr/bin/env bash
-# Install or update BMAD Method (bmm module) in a project. Usage: bmad-init [dir]
+# Install or update BMAD Method (method module) in a project. Usage: bmad-init [dir]
 set -euo pipefail
 CONF="${XDG_CONFIG_HOME:-$HOME/.config}/ai-coding-setup/bmad.conf"
 # shellcheck disable=SC1090
 [ -f "$CONF" ] && . "$CONF"
 DIR="$(cd "${1:-$PWD}" && pwd)"
 echo "BMAD -> $DIR (tools: ${BMAD_TOOLS:-claude-code})"
-npx -y bmad-method@latest install --directory "$DIR" --modules bmm \
-  --tools "${BMAD_TOOLS:-claude-code}" --user-name "${BMAD_USER:-${USER:-developer}}" \
-  --communication-language "${BMAD_LANG:-English}" \
-  --document-output-language "${BMAD_DOC_LANG:-English}" --yes
-echo "Done. Start your agent in $DIR and ask for: bmad-help"
+npx -y bmad-method@7 install --directory "$DIR" --modules method --tools "${BMAD_TOOLS:-claude-code}" --yes
+echo "Done. Start your agent in $DIR and say: bmad setup"
 EOF
-else
+fi
+if wf_has gsd; then
   GSD_FLAGS=""
   [ "$USE_CLAUDE" -eq 1 ] && GSD_FLAGS="--claude"
   [ "$USE_OC" -eq 1 ] && GSD_FLAGS="${GSD_FLAGS:+$GSD_FLAGS }--opencode"
@@ -961,17 +972,19 @@ DIR="$(cd "${1:-$PWD}" && pwd)"
 echo "GSD -> $DIR (${GSD_FLAGS:---claude})"
 cd "$DIR"
 # shellcheck disable=SC2086  # GSD_FLAGS holds several flags
-npx -y @opengsd/gsd-core@latest ${GSD_FLAGS:---claude} --local </dev/null
+npx -y @opengsd/gsd-core@1 ${GSD_FLAGS:---claude} --local </dev/null
 echo "Done. Start your agent in $DIR and run: /gsd-new-project (new) or /gsd-onboard (existing code)"
 EOF
 fi
-chmod +x "$BIN_DIR/$INIT_CMD"
-ok "Helper created: $INIT_CMD [dir]"
+for c in $INIT_CMDS; do chmod +x "$BIN_DIR/$c"; ok "Helper created: $c [dir]"; done
 
 for p in "${PROJECTS[@]:-}"; do
   [ -z "$p" ] && continue
-  info "Installing $WF_NAME into $p"
-  "$BIN_DIR/$INIT_CMD" "$p" || warn "$WF_NAME install failed for $p (see log)."
+  for c in $INIT_CMDS; do
+    n=${c%-init}; n=${n^^}
+    info "Installing $n into $p"
+    "$BIN_DIR/$c" "$p" || warn "$n install failed for $p (see log)."
+  done
 done
 
 # ------------------------------------------------------------------ colibri ---
@@ -1020,11 +1033,11 @@ if [ "$USE_CLAUDE" -eq 1 ]; then
   verify "claude-local launcher" test -x "$BIN_DIR/claude-local"
 fi
 if [ "$USE_OC" -eq 1 ]; then
-  verify "OpenCode" opencode --version
+  verify "OpenCode 2" oc_v2
   verify "OpenCode config (works with V1 and V2)" oc_config_ok
 fi
 [ "$WITH_EXTRAS" -eq 1 ] && verify "uv (Cartographer)" have uv
-verify "$INIT_CMD helper" test -x "$BIN_DIR/$INIT_CMD"
+for c in $INIT_CMDS; do verify "$c helper" test -x "$BIN_DIR/$c"; done
 cc_plugin() { grep -q "$1" <<<"$(claude plugin list 2>/dev/null)"; }
 oc_has() { grep -q "$1" "$OC_CONFIG"; }
 if style_on caveman; then
@@ -1044,11 +1057,12 @@ info "Model     : $MODEL_TAG -> '$MODEL_ALIAS' (context $MODEL_CTX)"
 [ "$USE_CLAUDE" -eq 1 ] && info "Claude Code: run 'claude-local' in a project folder"
 [ "$USE_OC" -eq 1 ]     && info "OpenCode   : run 'opencode' in a project folder"
 info "Style      : $STYLE"
-if [ "$WORKFLOW" = "bmad" ]; then
-  info "BMAD       : 'bmad-init' in a project folder, then ask the agent for 'bmad-help'"
-  [ "$WEAK" -eq 1 ] && info "Weak PC    : prefer OpenCode; in BMAD use Quick Flow (quick-spec, quick-dev) only."
-  info "Tips       : use the Quick Flow track, one fresh chat per story, keep stories small."
-else
+if wf_has bmad; then
+  info "BMAD       : 'bmad-init' in a project folder, then say 'bmad setup' to the agent"
+  [ "$WEAK" -eq 1 ] && info "Weak PC    : prefer OpenCode; in BMAD use /bmad-build for small changes only."
+  info "Tips       : small changes: /bmad-build <what to change>; one fresh chat per story, keep stories small."
+fi
+if wf_has gsd; then
   info "GSD        : 'gsd-init' in a project folder, then run /gsd-new-project (or /gsd-onboard)"
   [ "$WEAK" -eq 1 ] && info "Weak PC    : prefer OpenCode and keep GSD phases small."
   info "Tips       : one fresh chat per phase, keep phases small."
