@@ -11,7 +11,7 @@
    -Yes                     accept all defaults (non-interactive)
    -Agent claude|opencode|both
    -Style caveman|ponytail|both|none   agent style (default caveman)
-   -Workflow bmad|gsd       project workflow (default bmad)
+   -Workflow bmad|gsd|both  project workflow (default bmad)
    -Model <ollama-tag>      skip auto selection, use this model
    -Project <dir>[,<dir>]   install the workflow into these projects
    -Context7Key <key>       Context7 API key (optional, higher rate limits)
@@ -62,11 +62,14 @@ function Warn($t) { Write-Host '    [warn] ' -ForegroundColor Yellow -NoNewline;
 function Die($t)  { Write-Host ''; Write-Host "[error] $t" -ForegroundColor Red; try { Stop-Transcript | Out-Null } catch {}; exit 1 }
 function Have($c) { return [bool](Get-Command $c -ErrorAction SilentlyContinue) }
 
-function Ask([string]$Question, [string]$Default = '') {
+function Ask([string]$Question, [string]$Default = '', [switch]$Secret) {
     if ($Yes) { return $Default }
     $q = '    ' + $Question
     if ($Default -ne '') { $q += " [$Default]" }
-    $a = Read-Host $q
+    if ($Secret) {  # typing is not shown
+        $ss = Read-Host $q -AsSecureString
+        $a = [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($ss))
+    } else { $a = Read-Host $q }
     if ([string]::IsNullOrWhiteSpace($a)) { return $Default }
     return $a.Trim()
 }
@@ -253,7 +256,7 @@ function Get-Ctx($m, $fit) {
     if ($fit -eq 'fast') { $spare = $VramGB - $m.Size } else { $spare = $UsableGB - $m.Size - 3 }
     if ($spare -ge 5) { return 65536 } else { return 32768 }
 }
-$FitText  = @{ fast = 'fast (all on GPU)'; ok = 'ok (CPU/GPU split)'; slow = 'slow (CPU)'; disk = 'not enough disk'; no = 'too big' }
+$FitText  = @{ fast = 'fast (all on GPU)'; ok = 'ok (CPU/GPU split)'; slow = 'slow (spills to CPU)'; disk = 'not enough disk'; no = 'too big' }
 $FitColor = @{ fast = 'Green'; ok = 'Green'; slow = 'Yellow'; disk = 'Red'; no = 'Red' }
 
 # The last run's picks are the defaults, so a rerun (also with -Yes) keeps them and downloads nothing new.
@@ -319,7 +322,7 @@ $ModelThink = Get-Think $ModelTag
 if ($ModelTag -like 'granite4:*-h') { $ModelCtx = 65536 }
 $Weak = Get-Weak
 Ok "Model: $ModelTag  (context $ModelCtx tokens, thinking: $ModelThink, served as '$ModelAlias')"
-if ($Weak) { Warn 'Weak-machine mode: use OpenCode and a light workflow like BMAD's /bmad-build (Claude Code wants 64k+ context).' }
+if ($Weak) { Warn 'Weak-machine mode: use OpenCode and a light workflow like BMAD''s /bmad-build (Claude Code wants 64k+ context).' }
 
 if ($DryRun) { Info 'Dry run: nothing was installed.'; exit 0 }
 
@@ -350,15 +353,17 @@ $UseCaveman  = @('caveman', 'both') -contains $Style
 $UsePonytail = @('ponytail', 'both') -contains $Style
 
 if (-not $Workflow) {
-    Info 'Workflow: 1) BMAD Method (step by step, light)   2) GSD - Get Shit Done (parallel subagents, heavier)'
-    $defWf = '1'; if ($last.workflow -eq 'gsd') { $defWf = '2' }
-    switch (Ask 'Choose' $defWf) { '2' { $Workflow = 'gsd' } default { $Workflow = 'bmad' } }
+    Info 'Workflow: 1) BMAD Method (step by step, light)   2) GSD - Get Shit Done (parallel subagents, heavier)   3) both'
+    $defWf = '1'; if ($last.workflow -eq 'gsd') { $defWf = '2' }; if ($last.workflow -eq 'both') { $defWf = '3' }
+    switch (Ask 'Choose' $defWf) { '2' { $Workflow = 'gsd' } '3' { $Workflow = 'both' } default { $Workflow = 'bmad' } }
 }
-if (@('bmad', 'gsd') -notcontains $Workflow) { Die '-Workflow must be bmad or gsd' }
+if (@('bmad', 'gsd', 'both') -notcontains $Workflow) { Die '-Workflow must be bmad, gsd or both' }
 $Workflow = $Workflow.ToLower()
-$WfName  = $Workflow.ToUpper()
-$InitCmd = "$Workflow-init"
-if ($Workflow -eq 'gsd' -and $Weak) { Warn "GSD runs parallel subagents with big contexts; on this machine BMAD's /bmad-build is faster." }
+$UseBmad = @('bmad', 'both') -contains $Workflow
+$UseGsd  = @('gsd', 'both') -contains $Workflow
+$WfName  = @{ bmad = 'BMAD'; gsd = 'GSD'; both = 'BMAD + GSD' }[$Workflow]
+$InitCmds = @(); if ($UseBmad) { $InitCmds += 'bmad-init' }; if ($UseGsd) { $InitCmds += 'gsd-init' }
+if ($UseGsd -and $Weak) { Warn "GSD runs parallel subagents with big contexts; on this machine BMAD's /bmad-build is faster." }
 
 $ClaudeDefaultLocal = $false
 $InstallVsExt = $false
@@ -370,7 +375,7 @@ if ($UseClaude) {
 
 if (-not $PSBoundParameters.ContainsKey('Context7Key')) {
     Info 'Context7 works without a key (lower rate limit). Free key: https://context7.com/dashboard'
-    $Context7Key = Ask 'Context7 API key (Enter = none)' ''
+    $Context7Key = Ask 'Context7 API key (Enter = none, typing is hidden)' '' -Secret
 }
 
 $WithExtras = -not $NoExtras
@@ -379,7 +384,7 @@ if ($WithExtras) { $WithExtras = AskYN 'Install Cartographer (codebase map) and 
 $Projects = New-Object System.Collections.Generic.List[string]
 foreach ($p in $Project) { if ($p) { $Projects.Add($p) } }
 if ($Projects.Count -eq 0 -and -not $Yes) {
-    Info "$WfName is installed per project. You can also do it later with: $InitCmd <dir>"
+    Info "$WfName is installed per project. You can also do it later with: $(($InitCmds | ForEach-Object { "$_ <dir>" }) -join ', ')"
     while ($true) {
         $p = Ask 'Project folder to set up now (Enter = done)' ''
         if (-not $p) { break }
@@ -399,7 +404,7 @@ if (-not (Have 'git')) { Install-Winget 'Git.Git' 'Git for Windows' | Out-Null }
 if (Have 'git') { Ok "Git $((& git --version) -replace 'git version ','')" } else { Die 'Git install failed. Claude Code on Windows needs Git for Windows.' }
 
 function Get-NodeMajor { if (Have 'node') { return [int](((& node -v) -replace '^v', '') -split '\.')[0] } return 0 }
-$NodeMin = 22; if ($Workflow -eq 'gsd') { $NodeMin = 24 }   # GSD needs Node 24+
+$NodeMin = 22; if ($UseGsd) { $NodeMin = 24 }   # GSD needs Node 24+
 if ((Get-NodeMajor) -lt $NodeMin) {
     if (Have 'node') { RunLive 'winget' @('upgrade', '--id', 'OpenJS.NodeJS.LTS', '-e', '--silent', '--accept-source-agreements', '--accept-package-agreements') | Out-Null; Update-SessionPath }
     if ((Get-NodeMajor) -lt $NodeMin) { Install-Winget 'OpenJS.NodeJS.LTS' 'Node.js LTS' | Out-Null }
@@ -418,16 +423,20 @@ Ok "Ollama $(([regex]'\d+\.\d+\.\d+').Matches((& ollama --version 2>&1) -join ' 
 # No timeouts: model loads may take as long as needed, the model never unloads by itself.
 $tuning = @(@('OLLAMA_FLASH_ATTENTION', '1'), @('OLLAMA_KV_CACHE_TYPE', 'q8_0'), @('OLLAMA_KEEP_ALIVE', '-1'),
             @('OLLAMA_LOAD_TIMEOUT', '0'), @('OLLAMA_NUM_PARALLEL', '1'), @('OLLAMA_MAX_LOADED_MODELS', '1'))
+$tuningChanged = $false
 foreach ($kv in $tuning) {
+    if ([Environment]::GetEnvironmentVariable($kv[0], 'User') -ne $kv[1]) { $tuningChanged = $true }
     [Environment]::SetEnvironmentVariable($kv[0], $kv[1], 'User')
     Set-Item -Path "Env:$($kv[0])" -Value $kv[1]
 }
-Get-Process -Name 'ollama app', 'ollama' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-Start-Sleep -Seconds 2
-$app = Join-Path $env:LOCALAPPDATA 'Programs\Ollama\ollama app.exe'
-if (Test-Path $app) { Start-Process -FilePath $app } else { Start-Process -FilePath 'ollama' -ArgumentList 'serve' -WindowStyle Hidden }
-
 function Test-Ollama { try { Invoke-RestMethod -Uri "$OllamaUrl/api/version" -TimeoutSec 2 | Out-Null; return $true } catch { return $false } }
+# Same settings and running: no restart (a restart unloads the model).
+if ($tuningChanged -or -not (Test-Ollama)) {
+    Get-Process -Name 'ollama app', 'ollama' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 2
+    $app = Join-Path $env:LOCALAPPDATA 'Programs\Ollama\ollama app.exe'
+    if (Test-Path $app) { Start-Process -FilePath $app } else { Start-Process -FilePath 'ollama' -ArgumentList 'serve' -WindowStyle Hidden }
+}
 # Wait as long as needed (no time limit). If the tray app does not bring the server up in 60 s, start it directly once.
 $waited = 0; $kicked = $false
 while (-not (Test-Ollama)) {
@@ -734,13 +743,17 @@ claude --dangerously-skip-permissions %*
 }
 
 # ================================================================ OpenCode ===
+function Test-OcV2 { (Have 'opencode') -and ((& opencode --version 2>$null | Select-Object -First 1) -match '^(opencode )?v?2\.') }
 if ($UseOc) {
     Step 'OpenCode'
+    # V2 lives in @opencode/cli (opencode-ai is legacy V1); pinned to the major so a V3 cannot break the setup.
     # Runs, not just exists: npm 12+ skips install scripts by default (its postinstall fetches the binary),
     # which leaves a dead 'opencode' shim. Older npm ignores --allow-scripts with a warning.
-    function OcWorks { (Have 'opencode') -and [bool](& opencode --version 2>$null) }
-    if (-not (OcWorks)) { Run 'npm.cmd' @('install', '-g', '--allow-scripts=opencode-ai', 'opencode-ai@latest') -Quiet | Out-Null; Update-SessionPath }
-    if (-not (OcWorks)) { Die 'OpenCode install failed (npm global folder not on PATH?).' }
+    if (-not (Test-OcV2)) {
+        Run 'npm.cmd' @('uninstall', '-g', 'opencode-ai') -Quiet | Out-Null   # V1 and V2 both own 'opencode'
+        Run 'npm.cmd' @('install', '-g', '--allow-scripts=@opencode/cli', '@opencode/cli@2') -Quiet | Out-Null; Update-SessionPath
+    }
+    if (-not (Test-OcV2)) { Die "OpenCode 2 install failed. 'opencode' is $((Get-Command opencode -ErrorAction SilentlyContinue).Source): $(& opencode --version 2>&1 | Select-Object -First 1). Remove an older OpenCode, or put npm's global folder first on PATH." }
     Ok "OpenCode $(& opencode --version 2>$null | Select-Object -First 1)"
     Invoke-MergeConfig @{ MODE = 'opencode'; CFG_FILE = $OcConfig; OLLAMA_URL = $OllamaUrl; MODEL_ALIAS = $ModelAlias;
         MODEL_LABEL = "$ModelTag (local)"; CTX = "$ModelCtx"; THINK = $ModelThink; C7_URL = $Context7Url; C7_KEY = $Context7Key } | Out-Null
@@ -841,7 +854,7 @@ if ($WithExtras) {
 
 # ================================================================ workflow ===
 Step $WfName
-if ($Workflow -eq 'bmad') {
+if ($UseBmad) {
     $tools = @(); if ($UseClaude) { $tools += 'claude-code' }; if ($UseOc) { $tools += 'opencode' }
     $bmadConf = [ordered]@{ tools = ($tools -join ',') }
     Write-Utf8NoBom (Join-Path $DataDir 'bmad.json') ($bmadConf | ConvertTo-Json)
@@ -857,7 +870,8 @@ Write-Host "BMAD -> $Dir (tools: $($conf.tools))"
 if ($LASTEXITCODE -eq 0) { Write-Host "Done. Start your agent in $Dir and say: bmad setup" }
 exit $LASTEXITCODE
 '@
-} else {
+}
+if ($UseGsd) {
     $flags = @(); if ($UseClaude) { $flags += '--claude' }; if ($UseOc) { $flags += '--opencode' }
     Write-Utf8NoBom (Join-Path $DataDir 'gsd.json') ([ordered]@{ flags = $flags } | ConvertTo-Json)
     # Ollama serves one request at a time: run GSD plans one after another, every agent on the session model,
@@ -877,19 +891,24 @@ $Dir = (Resolve-Path -LiteralPath $Dir).Path
 $flags = @($conf.flags)
 Write-Host "GSD -> $Dir ($($flags -join ' '))"
 Push-Location -LiteralPath $Dir
-& npx.cmd -y '@opengsd/gsd-core@latest' @flags --local
+& npx.cmd -y '@opengsd/gsd-core@1' @flags --local
 $code = $LASTEXITCODE
 Pop-Location
 if ($code -eq 0) { Write-Host "Done. Start your agent in $Dir and run: /gsd-new-project (new) or /gsd-onboard (existing code)" }
 exit $code
 '@
 }
-Write-Utf8NoBom (Join-Path $BinDir "$InitCmd.cmd") ("@echo off`r`npowershell -NoProfile -ExecutionPolicy Bypass -File `"%LOCALAPPDATA%\ai-coding-setup\$InitCmd.ps1`" %*`r`n")
-Ok "Helper created: $InitCmd [dir]"
+foreach ($c in $InitCmds) {
+    Write-Utf8NoBom (Join-Path $BinDir "$c.cmd") ("@echo off`r`npowershell -NoProfile -ExecutionPolicy Bypass -File `"%LOCALAPPDATA%\ai-coding-setup\$c.ps1`" %*`r`n")
+    Ok "Helper created: $c [dir]"
+}
 
 foreach ($p in $Projects) {
-    Info "Installing $WfName into $p"
-    if ((Run 'powershell' @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $DataDir "$InitCmd.ps1"), $p)) -ne 0) { Warn "$WfName install failed for $p (see log)." }
+    foreach ($c in $InitCmds) {
+        $n = $c.Replace('-init', '').ToUpper()
+        Info "Installing $n into $p"
+        if ((Run 'powershell' @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $DataDir "$c.ps1"), $p)) -ne 0) { Warn "$n install failed for $p (see log)." }
+    }
 }
 
 # ============================================================ verification ===
@@ -910,7 +929,7 @@ if ($UseClaude) {
     Verify 'claude-local launcher' { Test-Path (Join-Path $BinDir 'claude-local.cmd') }
 }
 if ($UseOc) {
-    Verify 'OpenCode' { (Run 'opencode' @('--version') -Quiet) -eq 0 }
+    Verify 'OpenCode 2' { Test-OcV2 }
     # OpenCode V1 and V2 both load the V1 "permission" object; a V2 "permissions" array breaks V1.
     Verify 'OpenCode config (works with V1 and V2)' {
         $c = Get-Content -LiteralPath $OcConfig -Raw | ConvertFrom-Json
@@ -918,7 +937,7 @@ if ($UseOc) {
     }
 }
 if ($WithExtras) { Verify 'uv (Cartographer)' { Have 'uv' } }
-Verify "$InitCmd helper" { Test-Path (Join-Path $BinDir "$InitCmd.cmd") }
+foreach ($c in $InitCmds) { Verify "$c helper" { Test-Path (Join-Path $BinDir "$c.cmd") } }
 function Test-ClaudePlugin([string]$Name) { [bool]((& claude plugin list 2>$null) -match $Name) }
 function Test-OcConfig([string]$Text) { (Get-Content -LiteralPath $OcConfig -Raw).Contains($Text) }
 if ($UseCaveman) {
@@ -937,11 +956,12 @@ Info "Model      : $ModelTag -> '$ModelAlias' (context $ModelCtx)"
 if ($UseClaude) { Info "Claude Code: run 'claude-local' in a project folder (VS Code terminal works too)" }
 if ($UseOc)     { Info "OpenCode   : run 'opencode' in a project folder" }
 Info "Style      : $Style"
-if ($Workflow -eq 'bmad') {
+if ($UseBmad) {
     Info "BMAD       : 'bmad-init' in a project folder, then say 'bmad setup' to the agent"
     if ($Weak) { Info 'Weak PC    : prefer OpenCode; in BMAD use /bmad-build for small changes only.' }
     Info 'Tips       : small changes: /bmad-build <what to change>; one fresh chat per story, keep stories small.'
-} else {
+}
+if ($UseGsd) {
     Info "GSD        : 'gsd-init' in a project folder, then run /gsd-new-project (or /gsd-onboard)"
     if ($Weak) { Info 'Weak PC    : prefer OpenCode and keep GSD phases small.' }
     Info 'Tips       : one fresh chat per phase, keep phases small.'
