@@ -527,7 +527,10 @@ fi
 waited=0
 until ollama_up; do
   sleep 1; waited=$((waited+1))
-  [ $((waited % 30)) -eq 0 ] && info "Still waiting for Ollama (${waited}s, no time limit; Ctrl+C to stop)..."
+  if [ $((waited % 30)) -eq 0 ]; then
+    info "Still waiting for Ollama (${waited}s, no time limit; Ctrl+C to stop)..."
+    [ "$OLLAMA_SVC" -eq 1 ] && info "The service may be failing: journalctl -u ollama -n 30"
+  fi
 done
 ok "Ollama server running"
 
