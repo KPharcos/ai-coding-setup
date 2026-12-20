@@ -31,8 +31,10 @@ GSD runs subagents in parallel with big contexts; Ollama here serves one request
    | Model | Size | Thinking | Typical pick |
    |---|---|---|---|
    | `qwen3-coder-next` | ~52 GB | none | 128 GB RAM, no big GPU |
-   | `qwen3-coder:30b` | 19 GB | none | 24 GB GPU, or 32-64 GB RAM |
+   | `hf.co/bartowski/Qwen4-35B-A3B-GGUF:IQ3_XXS` | 28.8 GB | off | 8-16 GB GPU + 32 GB RAM (3-bit Qwen4; uses ~22 GB, it reads its n-gram tables from disk) |
+   | `qwen3-coder:30b` | 19 GB | none | 24 GB GPU, or 32-64 GB RAM without a GPU |
    | `qwen3.6:35b` | 24 GB | off | manual choice |
+   | `qwen4:35b-a3b` | 37 GB | off | manual choice (uses ~27 GB, slower than the 3-bit below) |
    | `qwen3.8:27b` | 18 GB | off | manual choice (dense, GPU only) |
    | `gpt-oss:20b` | 14 GB | low | 16 GB RAM + 8 GB GPU |
    | `qwen3.5:9b` | 6.6 GB | off | 8-12 GB GPU |

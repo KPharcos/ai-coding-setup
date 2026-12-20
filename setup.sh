@@ -230,12 +230,15 @@ fi
 # Speed first: non-thinking MoE models lead. Every entry has tool calling (needed by BMAD).
 # tag | download GB (Q4, approx) | kind | thinking | description
 #   kind: moe = few active params, OK on CPU/GPU split; dense = needs to fit the GPU;
-#         small = tiny model, fast even on CPU
+#         small = tiny model, fast even on CPU;
+#         engram = MoE that reads its n-gram tables from disk (Qwen4): needs less memory than its size
 #   thinking: none = model never thinks; off = thinking switched off; low = minimum (gpt-oss)
 CATALOG=(
   "qwen3-coder-next|52|moe|none|Qwen3-Coder-Next 80B-A3B - best quality, no thinking"
+  "hf.co/bartowski/Qwen4-35B-A3B-GGUF:IQ3_XXS|28.8|engram|off|Qwen4 35B-A3B 3-bit - fits 8 GB GPU + 32 GB RAM, thinking off"
   "qwen3-coder:30b|19|moe|none|Qwen3-Coder 30B-A3B - fast agentic coder, no thinking"
   "qwen3.6:35b|24|moe|off|Qwen3.6 35B-A3B - newer, thinking switched off"
+  "qwen4:35b-a3b|37|engram|off|Qwen4 35B-A3B - newest, bigger download, thinking off"
   "qwen3.8:27b|18|dense|off|Qwen3.8 27B - strong but dense: GPU only, thinking off"
   "gpt-oss:20b|14|moe|low|gpt-oss 20B - 16 GB machines, low reasoning effort"
   "qwen3.5:9b|6.6|dense|off|Qwen3.5 9B - 8-12 GB GPU, thinking off"
@@ -246,12 +249,18 @@ CATALOG=(
 # Memory Ollama may use when the model is split between GPU and system RAM.
 USABLE_GB=$(fcalc "$VRAM_GB + $RAM_GB*0.75 - 2")
 
+# mem_of SIZE KIND -> GB the model needs when split between GPU and RAM
+# shortcut: 0.66 comes from one machine (8 GB GPU + 31 GB RAM): Qwen4 IQ2_S/IQ3_XXS/Q4_K_M held 0.71-0.77x the
+# download at 64k context, which 0.66x plus the 3 GB below matches. Re-measure when more machines report.
+mem_of() { if [ "$2" = "engram" ]; then fcalc "$1*0.66"; else echo "$1"; fi; }
 # fit_of SIZE KIND -> fast | ok | slow | no | disk
 fit_of() {
   local size="$1" kind="$2"
   fge "$DISK_GB" "$(fcalc "$size+3")" || { echo disk; return; }
   if fge "$VRAM_GB" "$(fcalc "$size+2.5")"; then echo fast; return; fi
-  if [ "$kind" = "moe" ] && fge "$USABLE_GB" "$(fcalc "$size+3")"; then echo ok; return; fi
+  # shortcut: Qwen4 was only measured with an 8 GB GPU; without a GPU it is not recommended. Measure, then drop this.
+  if [ "$kind" = "engram" ] && ! fge "$VRAM_GB" 6; then fge "$USABLE_GB" "$(fcalc "$size+3")" && echo slow || echo no; return; fi
+  if { [ "$kind" = "moe" ] || [ "$kind" = "engram" ]; } && fge "$USABLE_GB" "$(fcalc "$(mem_of "$size" "$kind")+3")"; then echo ok; return; fi
   if [ "$kind" = "small" ] && fge "$USABLE_GB" "$(fcalc "$size+2")"; then echo ok; return; fi
   if [ "$kind" = "dense" ] && fge 10 "$size" && fge "$USABLE_GB" "$(fcalc "$size+3")"; then echo slow; return; fi
   echo no
@@ -266,11 +275,11 @@ fit_text() {
   esac
 }
 fit_color() { case "$1" in fast|ok) echo "$C_G" ;; slow) echo "$C_Y" ;; *) echo "$C_R" ;; esac; }
-# ctx_for SIZE FIT -> context length to configure
+# ctx_for SIZE FIT KIND -> context length to configure
 ctx_for() {
   local size="$1" fit="$2" spare
   if [ "$fit" = "fast" ]; then spare=$(fcalc "$VRAM_GB - $size")
-  else spare=$(fcalc "$USABLE_GB - $size - 3"); fi
+  else spare=$(fcalc "$USABLE_GB - $(mem_of "$size" "$3") - 3"); fi
   if fge "$spare" 5; then echo 65536; else echo 32768; fi
 }
 
@@ -288,7 +297,7 @@ for i in "${!CATALOG[@]}"; do
   fit=$(fit_of "$size" "$kind")
   if [ "$REC_IDX" -lt 0 ] && { [ "$fit" = "fast" ] || [ "$fit" = "ok" ]; }; then REC_IDX=$i; fi
   if [ "$SLOW_IDX" -lt 0 ] && [ "$fit" = "slow" ]; then SLOW_IDX=$i; fi
-  if [ "$FAST_TOP_IDX" -lt 0 ] && [ "$i" -lt 4 ] && [ "$fit" = "fast" ]; then FAST_TOP_IDX=$i; fi
+  if [ "$FAST_TOP_IDX" -lt 0 ] && [ "$i" -lt 6 ] && [ "$fit" = "fast" ]; then FAST_TOP_IDX=$i; fi
   printf '    %-3s %-18s %-6s %s%-24s%s %s\n' "$((i+1)))" "$tag" "$size" "$(fit_color "$fit")" "$(fit_text "$fit")" "$C_0" "$desc"
 done
 # Speed first: a strong model that fits fully in VRAM beats a bigger one split onto the CPU.
@@ -299,7 +308,7 @@ if [ -n "$MODEL_OVERRIDE" ]; then
   MODEL_TAG="$MODEL_OVERRIDE"; MODEL_FIT="manual"; MODEL_CTX=32768
   for i in "${!CATALOG[@]}"; do
     IFS='|' read -r tag size kind think desc <<<"${CATALOG[$i]}"
-    if [ "$tag" = "$MODEL_TAG" ]; then MODEL_FIT=$(fit_of "$size" "$kind"); MODEL_CTX=$(ctx_for "$size" "$MODEL_FIT"); fi
+    if [ "$tag" = "$MODEL_TAG" ]; then MODEL_FIT=$(fit_of "$size" "$kind"); MODEL_CTX=$(ctx_for "$size" "$MODEL_FIT" "$kind"); fi
   done
   info "Model from --model: $MODEL_TAG"
 else
@@ -322,7 +331,7 @@ else
   ask pick "Press Enter to accept, or type a number 1-${#CATALOG[@]} or any Ollama tag" "$DEF_PICK"
   if [[ "$pick" =~ ^[0-9]+$ ]] && [ "$pick" -ge 1 ] && [ "$pick" -le "${#CATALOG[@]}" ]; then
     IFS='|' read -r MODEL_TAG size kind _ _ <<<"${CATALOG[$((pick-1))]}"
-    MODEL_FIT=$(fit_of "$size" "$kind"); MODEL_CTX=$(ctx_for "$size" "$MODEL_FIT")
+    MODEL_FIT=$(fit_of "$size" "$kind"); MODEL_CTX=$(ctx_for "$size" "$MODEL_FIT" "$kind")
     { [ "$MODEL_FIT" = "no" ] || [ "$MODEL_FIT" = "disk" ]; } && warn "That model probably does not fit; it may fail to load or be very slow."
   else
     MODEL_TAG="$pick"; MODEL_FIT="manual"; MODEL_CTX=32768
@@ -493,7 +502,8 @@ if ! have ollama; then
   curl -fsSL https://ollama.com/install.sh | sh
 fi
 have ollama || die "Ollama install failed."
-ok "Ollama $(ollama --version 2>&1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | tail -1)"
+ollama_ver() { ollama --version 2>&1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | tail -1; }
+ok "Ollama $(ollama_ver)"
 
 # Speed tuning: flash attention + 8-bit KV cache (half the context memory), keep the model
 # loaded between requests (no reload pauses), one request slot (all memory for one context).
@@ -537,9 +547,20 @@ ok "Ollama server running"
 # ------------------------------------------------------------------- model ---
 install_model() {
   step "Downloading $MODEL_TAG (this can take a while)"
+  # Qwen4 needs Ollama 0.40.21+; the official installer also upgrades and restarts the service.
+  # shortcut: without systemd our old 'ollama serve' keeps running and the pull fails; a rerun then uses the new Ollama.
+  if [[ "$MODEL_TAG" == *[Qq]wen4* ]] && [ "$(printf '%s\n' 0.40.21 "$(ollama_ver)" | sort -V | head -1)" != 0.40.21 ]; then
+    info "Qwen4 needs Ollama 0.40.21+, updating Ollama $(ollama_ver) (official installer, needs sudo)"
+    curl -fsSL https://ollama.com/install.sh | sh
+    until ollama_up; do sleep 1; done
+  fi
   ollama pull "$MODEL_TAG" || die "Could not pull $MODEL_TAG"
   local mf; mf="$(mktemp)"
   printf 'FROM %s\nPARAMETER num_ctx %s\n' "$MODEL_TAG" "$MODEL_CTX" >"$mf"
+  # A Hugging Face Qwen4 GGUF brings no tool format Ollama knows; use Ollama's own, like the official qwen4 tags.
+  case "$MODEL_TAG" in hf.co/*[Qq]wen4*) printf 'RENDERER qwen4\nPARSER qwen4\n' >>"$mf" ;; esac
+  # Qwen4 model card settings for thinking off (tool calls held up best with them).
+  case "$MODEL_TAG" in *[Qq]wen4*) printf 'PARAMETER %s\n' 'temperature 0.7' 'top_p 0.8' 'top_k 20' 'min_p 0' 'presence_penalty 1.5' >>"$mf" ;; esac
   ollama create "$MODEL_ALIAS" -f "$mf" >/dev/null
   rm -f "$mf"
   ok "Model ready as '$MODEL_ALIAS' (num_ctx $MODEL_CTX)"
@@ -573,11 +594,21 @@ const get = p => new Promise((resolve, reject) => http.get(e.OLLAMA_URL + p, res
 (async () => {
   const tools = [{ type: 'function', function: { name: 'read_file', description: 'Read a text file from the project',
     parameters: { type: 'object', properties: { path: { type: 'string', description: 'file path' } }, required: ['path'] } } }];
-  const t = await chat({ tools, messages: [{ role: 'user', content: 'Open the file docs/prd.md with the read_file tool.' }], options: { num_predict: 200 } });
-  const toolOk = !!(t.message && t.message.tool_calls && t.message.tool_calls.length);
+  // Best 2 of 3: small quants miss about one call in ten, which should not fail the check.
+  let hits = 0;
+  for (let i = 0; i < 3 && hits < 2 && i - hits < 2; i++) {
+    const t = await chat({ tools, messages: [{ role: 'system', content: 'You are a coding agent. Use the provided tools to read files.' },
+      { role: 'user', content: 'Open the file docs/prd.md with the read_file tool.' }], options: { num_predict: 200 } });
+    if (t.message && t.message.tool_calls && t.message.tool_calls.length) hits++;
+  }
+  const toolOk = hits >= 2;
   const g = await chat({ messages: [{ role: 'user', content: 'Explain in about 150 words what a REST API is.' }], options: { num_predict: 220 } });
   const tps = g.eval_duration ? g.eval_count / (g.eval_duration / 1e9) : 0;
-  const pps = g.prompt_eval_duration ? g.prompt_eval_count / (g.prompt_eval_duration / 1e9) : 0;
+  // Prompt reading on an agent-sized prompt (~2k tokens): a short prompt shows a far too low speed.
+  // The first line differs on every run, or Ollama reuses the cached prompt of the last run and shows a huge speed.
+  const code = `// run ${Date.now()}\n` + Array.from({ length: 100 }, (_, i) => `function step${i}(x) { return x * ${i} + ${i % 7}; }`).join('\n');
+  const p = await chat({ messages: [{ role: 'user', content: code + '\nReply with OK.' }], options: { num_predict: 1 } });
+  const pps = p.prompt_eval_duration ? p.prompt_eval_count / (p.prompt_eval_duration / 1e9) : 0;
   const thought = !!(g.message && g.message.thinking);
   let out = `TOOLS=${toolOk ? 1 : 0} TPS=${tps.toFixed(1)} PPS=${pps.toFixed(0)} THOUGHT=${thought ? 1 : 0}`;
   // Share of the loaded model in VRAM (100 = all on GPU, 0 = CPU only) and its download size in GB
@@ -631,7 +662,10 @@ while true; do
   step "$WF_NAME compatibility and speed check"
   run_bench || break
   if [ "$TOOLS" = "1" ]; then ok "Tool calling works ($WF_NAME compatible)"
-  else warn "Model did not call the tool. $WF_NAME workflows will break; pick another model (rerun with --model)."; fi
+  else
+    warn "Model did not call the tool. $WF_NAME workflows will break; pick another model (rerun with --model)."
+    [[ "$MODEL_TAG" == hf.co/* ]] && info "Hugging Face GGUFs often lack Ollama's tool format; prefer the model's official Ollama tag."
+  fi
   ok "Speed: $TPS tokens/s output, $PPS tokens/s prompt reading"
   [ -n "$VRAM_PCT" ] && info "${VRAM_PCT}% of the loaded model is on the GPU"
   if [ "$GPU_KIND" != "cpu" ] && [ "$VRAM_PCT" = "0" ]; then
@@ -665,6 +699,12 @@ while true; do
 done
 WEAK=$(weak_of)
 ok "Final model: $MODEL_TAG (context $MODEL_CTX, thinking: $MODEL_THINK)"
+# A model picked on an earlier run stays on disk after a switch; default No, so --yes never deletes it.
+if [ -n "$LAST_MODEL" ] && [ "$LAST_MODEL" != "$MODEL_TAG" ] && ollama show "$LAST_MODEL" >/dev/null 2>&1; then
+  if ask_yn "Delete the previous model $LAST_MODEL to free disk space?" n; then
+    ollama rm "$LAST_MODEL" >/dev/null && ok "Deleted $LAST_MODEL" || warn "Could not delete $LAST_MODEL"
+  fi
+fi
 printf 'LAST_AGENT=%q\nLAST_STYLE=%q\nLAST_WORKFLOW=%q\nLAST_MODEL=%q\n' "$AGENT" "$STYLE" "$WORKFLOW" "$MODEL_TAG" >"$CHOICES"
 
 # ---------------------------------------------------- shared config helper ---

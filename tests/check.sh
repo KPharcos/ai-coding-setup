@@ -75,11 +75,28 @@ check "style none, Claude only removes everything ours" \
   "$(r_sh 'claude:ponytail oc:ponytail' none 1 0)"
 check "nothing recorded, nothing removed" "claude:caveman" "$(r_sh '' caveman 1 0)"
 
+echo "Previous model cleanup (setup.sh)"
+cut_out setup.sh '^# A model picked on an earlier run' '^fi$' >"$T/d.sh"
+d_sh() {  # d_sh LAST_MODEL MODEL_TAG ANSWER -> ollama calls made
+  bash -c "set -euo pipefail; LAST_MODEL='$1'; MODEL_TAG='$2'; ok(){ :; }; warn(){ :; }
+    ask(){ printf -v \"\$1\" '%s' '$3'; }; ollama(){ [ \"\$1\" = rm ] && echo \"rm \$2\" >&3; return 0; }
+    $(sed -n '/^ask_yn()/,/^}/p' setup.sh); . '$T/d.sh'" 3>&1 | tr '\n' ';'
+}
+check "switch + yes deletes the old model" "rm qwen3-coder:30b;" "$(d_sh qwen3-coder:30b qwen4x y)"
+check "switch + Enter keeps the old model" "" "$(d_sh qwen3-coder:30b qwen4x '')"
+check "same model is never offered" "" "$(d_sh qwen4x qwen4x y)"
+
 echo "Model memory (setup.sh --dry-run)"
 mkdir -p "$T/home/.config/ai-coding-setup"
 dry() { HOME="$T/home" XDG_CONFIG_HOME="$T/home/.config" XDG_DATA_HOME="$T/home/.local/share" \
   bash setup.sh --dry-run --yes --simulate 32,0,200 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | grep -o 'Model: [^ ]*' | head -1; }
 check "no memory: the recommendation" "Model: qwen3-coder:30b" "$(dry)"
+q4() { HOME="$T/home" XDG_CONFIG_HOME="$T/home/.config" XDG_DATA_HOME="$T/home/.local/share" \
+  bash setup.sh --dry-run --yes --simulate 31,8,600 --model hf.co/bartowski/Qwen4-35B-A3B-GGUF:IQ3_XXS 2>&1 | sed 's/\x1b\[[0-9;]*m//g'; }
+check "Qwen4 3-bit fits 8 GB GPU + 31 GB RAM with 64k context" "context 65536 tokens, thinking: off" "$(q4 | grep -o 'context [0-9]* tokens, thinking: [a-z]*' | head -1)"
+rec8() { HOME="$T/fresh" XDG_CONFIG_HOME="$T/fresh/.config" XDG_DATA_HOME="$T/fresh/.local/share" \
+  bash setup.sh --dry-run --yes --simulate 31,8,600 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | grep -o 'Model: [^ ]*' | head -1; }
+check "8 GB GPU + 31 GB RAM: Qwen4 3-bit recommended" "Model: hf.co/bartowski/Qwen4-35B-A3B-GGUF:IQ3_XXS" "$(rec8)"
 printf 'LAST_MODEL=%q\n' "granite4:tiny-h" >"$T/home/.config/ai-coding-setup/choices.conf"
 check "catalog model from last run is kept" "Model: granite4:tiny-h" "$(dry)"
 printf 'LAST_MODEL=%q\n' "my/custom:tag" >"$T/home/.config/ai-coding-setup/choices.conf"
@@ -120,6 +137,9 @@ PS
   dry_ps() { OS=Windows_NT LOCALAPPDATA="$T/win" USERPROFILE="$T/win" APPDATA="$T/win" \
     pwsh -NoProfile -File setup.ps1 -DryRun -Yes -Simulate 32,0,200 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | grep -o 'Model: [^ ]*' | head -1; }
   check "PS1 no memory: the recommendation" "Model: qwen3-coder:30b" "$(dry_ps)"
+  q4_ps=$(OS=Windows_NT LOCALAPPDATA="$T/win" USERPROFILE="$T/win" APPDATA="$T/win" pwsh -NoProfile -File setup.ps1 -DryRun -Yes -Simulate 31,8,600 \
+    -Model hf.co/bartowski/Qwen4-35B-A3B-GGUF:IQ3_XXS 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | grep -o 'context [0-9]* tokens, thinking: [a-z]*' | head -1)
+  check "PS1 Qwen4 3-bit fits 8 GB GPU + 31 GB RAM with 64k context" "context 65536 tokens, thinking: off" "$q4_ps"
   mkdir -p "$T/win/ai-coding-setup"; echo '{ "model": "granite4:tiny-h" }' >"$T/win/ai-coding-setup/choices.json"
   check "PS1 model from last run is kept" "Model: granite4:tiny-h" "$(dry_ps)"
 fi

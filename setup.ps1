@@ -105,9 +105,9 @@ function RunLive([string]$Exe, [string[]]$Arguments) {
     $p = Start-Process -FilePath $path -ArgumentList $Arguments -NoNewWindow -Wait -PassThru
     return $p.ExitCode
 }
-function Install-Winget([string]$Id, [string]$Name) {
-    Info "Installing $Name (winget: $Id)"
-    $code = RunLive 'winget' @('install', '--id', $Id, '-e', '--silent', '--accept-source-agreements', '--accept-package-agreements', '--disable-interactivity')
+function Install-Winget([string]$Id, [string]$Name, [string]$Verb = 'install') {
+    Info "Running winget $Verb for $Name ($Id)"
+    $code = RunLive 'winget' @($Verb, '--id', $Id, '-e', '--silent', '--accept-source-agreements', '--accept-package-agreements', '--disable-interactivity')
     Update-SessionPath
     return $code
 }
@@ -229,12 +229,15 @@ if (-not $Simulate) {
 # ============================================================ model picker ===
 # Speed first: non-thinking MoE models lead. Every entry has tool calling (needed by BMAD).
 # Size = approximate Q4 download in GB.
-# Kind : moe = few active params, OK on CPU/GPU split; dense = must fit the GPU; small = fast even on CPU
+# Kind : moe = few active params, OK on CPU/GPU split; dense = must fit the GPU; small = fast even on CPU;
+#        engram = MoE that reads its n-gram tables from disk (Qwen4): needs less memory than its size
 # Think: none = never thinks; off = thinking switched off; low = minimum (gpt-oss)
 $Catalog = @(
     [pscustomobject]@{ Tag = 'qwen3-coder-next'; Size = 52;  Kind = 'moe';   Think = 'none'; Desc = 'Qwen3-Coder-Next 80B-A3B - best quality, no thinking' }
+    [pscustomobject]@{ Tag = 'hf.co/bartowski/Qwen4-35B-A3B-GGUF:IQ3_XXS'; Size = 28.8; Kind = 'engram'; Think = 'off'; Desc = 'Qwen4 35B-A3B 3-bit - fits 8 GB GPU + 32 GB RAM, thinking off' }
     [pscustomobject]@{ Tag = 'qwen3-coder:30b';  Size = 19;  Kind = 'moe';   Think = 'none'; Desc = 'Qwen3-Coder 30B-A3B - fast agentic coder, no thinking' }
     [pscustomobject]@{ Tag = 'qwen3.6:35b';      Size = 24;  Kind = 'moe';   Think = 'off';  Desc = 'Qwen3.6 35B-A3B - newer, thinking switched off' }
+    [pscustomobject]@{ Tag = 'qwen4:35b-a3b';    Size = 37;  Kind = 'engram';   Think = 'off';  Desc = 'Qwen4 35B-A3B - newest, bigger download, thinking off' }
     [pscustomobject]@{ Tag = 'qwen3.8:27b';      Size = 18;  Kind = 'dense'; Think = 'off';  Desc = 'Qwen3.8 27B - strong but dense: GPU only, thinking off' }
     [pscustomobject]@{ Tag = 'gpt-oss:20b';      Size = 14;  Kind = 'moe';   Think = 'low';  Desc = 'gpt-oss 20B - 16 GB machines, low reasoning effort' }
     [pscustomobject]@{ Tag = 'qwen3.5:9b';       Size = 6.6; Kind = 'dense'; Think = 'off';  Desc = 'Qwen3.5 9B - 8-12 GB GPU, thinking off' }
@@ -244,16 +247,22 @@ $Catalog = @(
 # Memory Ollama may use when a model is split between GPU and system RAM.
 $UsableGB = $VramGB + $RamGB * 0.75 - 2
 
+# GB a model needs when split between GPU and RAM.
+# shortcut: 0.66 comes from one machine (8 GB GPU + 31 GB RAM): Qwen4 IQ2_S/IQ3_XXS/Q4_K_M held 0.71-0.77x the
+# download at 64k context, which 0.66x plus the 3 GB below matches. Re-measure when more machines report.
+function Get-Mem($m) { if ($m.Kind -eq 'engram') { return $m.Size * 0.66 } return $m.Size }
 function Get-Fit($m) {
     if ($DiskGB -lt $m.Size + 3) { return 'disk' }
     if ($VramGB -ge $m.Size + 2.5) { return 'fast' }
-    if ($m.Kind -eq 'moe' -and $UsableGB -ge $m.Size + 3) { return 'ok' }
+    # shortcut: Qwen4 was only measured with an 8 GB GPU; without a GPU it is not recommended. Measure, then drop this.
+    if ($m.Kind -eq 'engram' -and $VramGB -lt 6) { if ($UsableGB -ge $m.Size + 3) { return 'slow' } return 'no' }
+    if ($m.Kind -in @('moe', 'engram') -and $UsableGB -ge (Get-Mem $m) + 3) { return 'ok' }
     if ($m.Kind -eq 'small' -and $UsableGB -ge $m.Size + 2) { return 'ok' }
     if ($m.Kind -eq 'dense' -and $m.Size -le 10 -and $UsableGB -ge $m.Size + 3) { return 'slow' }
     return 'no'
 }
 function Get-Ctx($m, $fit) {
-    if ($fit -eq 'fast') { $spare = $VramGB - $m.Size } else { $spare = $UsableGB - $m.Size - 3 }
+    if ($fit -eq 'fast') { $spare = $VramGB - $m.Size } else { $spare = $UsableGB - (Get-Mem $m) - 3 }
     if ($spare -ge 5) { return 65536 } else { return 32768 }
 }
 $FitText  = @{ fast = 'fast (all on GPU)'; ok = 'ok (CPU/GPU split)'; slow = 'slow (spills to CPU)'; disk = 'not enough disk'; no = 'too big' }
@@ -271,7 +280,7 @@ for ($i = 0; $i -lt $Catalog.Count; $i++) {
     $m = $Catalog[$i]; $f = Get-Fit $m
     if ($RecIdx -lt 0 -and ($f -eq 'fast' -or $f -eq 'ok')) { $RecIdx = $i }
     if ($SlowIdx -lt 0 -and $f -eq 'slow') { $SlowIdx = $i }
-    if ($FastTopIdx -lt 0 -and $i -lt 4 -and $f -eq 'fast') { $FastTopIdx = $i }
+    if ($FastTopIdx -lt 0 -and $i -lt 6 -and $f -eq 'fast') { $FastTopIdx = $i }
     Write-Host ('    {0,-3} {1,-18} {2,-6} ' -f "$($i+1))", $m.Tag, $m.Size) -NoNewline
     Write-Host ('{0,-24} ' -f $FitText[$f]) -ForegroundColor $FitColor[$f] -NoNewline
     Write-Host $m.Desc
@@ -416,7 +425,8 @@ Ok "Node.js $(& node -v)"
 Step 'Ollama'
 if (-not (Have 'ollama')) { Install-Winget 'Ollama.Ollama' 'Ollama' | Out-Null }
 if (-not (Have 'ollama')) { Die 'Ollama install failed.' }
-Ok "Ollama $(([regex]'\d+\.\d+\.\d+').Matches((& ollama --version 2>&1) -join ' ') | Select-Object -Last 1)"
+function Get-OllamaVer { "$(([regex]'\d+\.\d+\.\d+').Matches((& ollama --version 2>&1) -join ' ') | Select-Object -Last 1)" }
+Ok "Ollama $(Get-OllamaVer)"
 
 # Speed tuning: flash attention + 8-bit KV cache (half the context memory), keep the model
 # loaded between requests (no reload pauses), one request slot (all memory for one context).
@@ -449,9 +459,19 @@ Ok 'Ollama server running (speed settings, no load timeout, model stays loaded)'
 # =================================================================== model ===
 function Install-Model {
     Step "Downloading $ModelTag (this can take a while)"
+    # Qwen4 needs Ollama 0.40.21+. The upgrade may stop the server, so start it again and wait.
+    if ($ModelTag -like '*qwen4*' -and (Get-OllamaVer) -and [version](Get-OllamaVer) -lt [version]'0.40.21') {
+        Install-Winget 'Ollama.Ollama' 'Ollama 0.40.21+ (needed by Qwen4)' 'upgrade' | Out-Null
+        if (-not (Test-Ollama)) { Start-Process -FilePath 'ollama' -ArgumentList 'serve' -WindowStyle Hidden }
+        while (-not (Test-Ollama)) { Start-Sleep -Seconds 1 }
+    }
     if ((RunLive 'ollama' @('pull', $ModelTag)) -ne 0) { Die "Could not pull $ModelTag" }
     $mf = Join-Path $env:TEMP 'local-coder.Modelfile'
-    Write-Utf8NoBom $mf "FROM $ModelTag`nPARAMETER num_ctx $ModelCtx`n"
+    # A Hugging Face Qwen4 GGUF brings no tool format Ollama knows; use Ollama's own, like the official qwen4 tags.
+    $fmt = if ($ModelTag -like 'hf.co/*qwen4*') { "RENDERER qwen4`nPARSER qwen4`n" } else { '' }
+    # Qwen4 model card settings for thinking off (tool calls held up best with them).
+    if ($ModelTag -like '*qwen4*') { $fmt += "PARAMETER temperature 0.7`nPARAMETER top_p 0.8`nPARAMETER top_k 20`nPARAMETER min_p 0`nPARAMETER presence_penalty 1.5`n" }
+    Write-Utf8NoBom $mf "FROM $ModelTag`nPARAMETER num_ctx $ModelCtx`n$fmt"
     if ((Run 'ollama' @('create', $ModelAlias, '-f', $mf) -Quiet) -ne 0) { Die "Could not create model alias $ModelAlias" }
     Remove-Item $mf -ErrorAction SilentlyContinue
     Ok "Model ready as '$ModelAlias' (num_ctx $ModelCtx)"
@@ -485,11 +505,21 @@ const get = p => new Promise((resolve, reject) => http.get(e.OLLAMA_URL + p, res
 (async () => {
   const tools = [{ type: 'function', function: { name: 'read_file', description: 'Read a text file from the project',
     parameters: { type: 'object', properties: { path: { type: 'string', description: 'file path' } }, required: ['path'] } } }];
-  const t = await chat({ tools, messages: [{ role: 'user', content: 'Open the file docs/prd.md with the read_file tool.' }], options: { num_predict: 200 } });
-  const toolOk = !!(t.message && t.message.tool_calls && t.message.tool_calls.length);
+  // Best 2 of 3: small quants miss about one call in ten, which should not fail the check.
+  let hits = 0;
+  for (let i = 0; i < 3 && hits < 2 && i - hits < 2; i++) {
+    const t = await chat({ tools, messages: [{ role: 'system', content: 'You are a coding agent. Use the provided tools to read files.' },
+      { role: 'user', content: 'Open the file docs/prd.md with the read_file tool.' }], options: { num_predict: 200 } });
+    if (t.message && t.message.tool_calls && t.message.tool_calls.length) hits++;
+  }
+  const toolOk = hits >= 2;
   const g = await chat({ messages: [{ role: 'user', content: 'Explain in about 150 words what a REST API is.' }], options: { num_predict: 220 } });
   const tps = g.eval_duration ? g.eval_count / (g.eval_duration / 1e9) : 0;
-  const pps = g.prompt_eval_duration ? g.prompt_eval_count / (g.prompt_eval_duration / 1e9) : 0;
+  // Prompt reading on an agent-sized prompt (~2k tokens): a short prompt shows a far too low speed.
+  // The first line differs on every run, or Ollama reuses the cached prompt of the last run and shows a huge speed.
+  const code = `// run ${Date.now()}\n` + Array.from({ length: 100 }, (_, i) => `function step${i}(x) { return x * ${i} + ${i % 7}; }`).join('\n');
+  const p = await chat({ messages: [{ role: 'user', content: code + '\nReply with OK.' }], options: { num_predict: 1 } });
+  const pps = p.prompt_eval_duration ? p.prompt_eval_count / (p.prompt_eval_duration / 1e9) : 0;
   const thought = !!(g.message && g.message.thinking);
   let out = `TOOLS=${toolOk ? 1 : 0} TPS=${tps.toFixed(1)} PPS=${pps.toFixed(0)} THOUGHT=${thought ? 1 : 0}`;
   // Share of the loaded model in VRAM (100 = all on GPU, 0 = CPU only) and its download size in GB
@@ -545,7 +575,10 @@ while ($true) {
     if (-not $bench) { break }
     $tps = Num $bench['TPS']; $vram = $bench['VRAM_PCT']
     if ($bench['TOOLS'] -eq '1') { Ok "Tool calling works ($WfName compatible)" }
-    else { Warn "Model did not call the tool. $WfName workflows will break; pick another model (rerun with -Model)." }
+    else {
+        Warn "Model did not call the tool. $WfName workflows will break; pick another model (rerun with -Model)."
+        if ($ModelTag -like 'hf.co/*') { Info "Hugging Face GGUFs often lack Ollama's tool format; prefer the model's official Ollama tag." }
+    }
     Ok "Speed: $($bench['TPS']) tokens/s output, $($bench['PPS']) tokens/s prompt reading"
     if ($vram) { Info "$vram% of the loaded model is on the GPU" }
     if ($GpuKind -ne 'cpu' -and $vram -eq '0') { Warn "Ollama does not use the GPU (driver problem?). Check $env:LOCALAPPDATA\Ollama\server.log" }
@@ -572,6 +605,12 @@ while ($true) {
 }
 $Weak = Get-Weak
 Ok "Final model: $ModelTag (context $ModelCtx, thinking: $ModelThink)"
+# A model picked on an earlier run stays on disk after a switch; default No, so -Yes never deletes it.
+if ($last.model -and $last.model -ne $ModelTag -and (Run 'ollama' @('show', $last.model) -Quiet) -eq 0) {
+    if (AskYN "Delete the previous model $($last.model) to free disk space?" $false) {
+        if ((Run 'ollama' @('rm', $last.model) -Quiet) -eq 0) { Ok "Deleted $($last.model)" } else { Warn "Could not delete $($last.model)" }
+    }
+}
 Write-Utf8NoBom $choicesFile ([ordered]@{ agent = $Agent.ToLower(); style = $Style; workflow = $Workflow; model = $ModelTag } | ConvertTo-Json)
 
 # ---------------------------------------------------- shared config helper ---
