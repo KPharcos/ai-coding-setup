@@ -647,6 +647,11 @@ if (e.MODE === 'opencode') {
   p.models[e.MODEL_ALIAS] = mdl;
   c.model = 'ollama/' + e.MODEL_ALIAS;
   c.small_model = 'ollama/' + e.MODEL_ALIAS;
+  // One Ollama slot: a background summary request evicts the prompt cache, and hybrid models (Qwen4) then reread the whole prompt.
+  c.compaction = Object.assign({ background: false }, c.compaction);
+  // Same reason: the title agent sends its own request to that slot. Off means sessions keep the default title.
+  c.agent = c.agent || {};
+  c.agent.title = Object.assign({ disable: true }, c.agent.title);
   c.mcp = c.mcp || {};
   const m = { type: 'remote', url: e.C7_URL, enabled: true };
   if (e.C7_KEY) m.headers = { CONTEXT7_API_KEY: e.C7_KEY };
