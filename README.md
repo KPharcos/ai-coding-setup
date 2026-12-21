@@ -54,31 +54,44 @@ remove it yourself).
    `~/.local/share/ai-coding-setup/llama.cpp` (Windows: `%LOCALAPPDATA%\ai-coding-setup\llama.cpp`) and
    **llama-swap** into `~/.local/bin`. llama-swap is skipped when already there; llama.cpp is installed again
    only when the build variant changes (new GPU or driver) or an earlier download did not finish.
-5. Installs **Strata** with its official installer, only when a Strata row is picked. Strata's own
-   `--plan` check runs first; if it refuses the machine, the next fitting strong row is used instead.
+5. Installs **Strata** with its official installer (pinned to release `v0.2.36`), only when a Strata row is
+   picked. Strata's own `--plan` check runs first; if it refuses the machine, the next fitting strong row is used
+   instead.
 6. **Downloads the picked models** now (llama.cpp: `llama download -hf ...` into the Hugging Face cache;
-   Strata: one launch and stop), so the first request only loads the model.
-7. **Writes the configs**, keeping what you have (`.bak` backups):
+   Strata: one launch and stop), so the first request only loads the model. A Strata model whose launch fails is
+   not remembered as installed, so the next setup run launches it again (the first OpenCode request also tries).
+7. **Writes the configs**, keeping what you have (`.bak` backups). A config file that cannot be parsed is
+   copied to `<file>.invalid` (a warning names it) before the setup starts it fresh; later merges do not touch
+   that copy.
    - `~/.config/llama-swap/config.yaml`: one entry per picked model; your own entries stay byte for byte
      (line endings and BOM too). An entry of yours named like a catalog id is kept and used, with a warning.
      `globalTTL: 1800` unloads an idle model after 30 minutes, `healthCheckTimeout: 600` gives a first start time.
    - `~/.config/opencode/opencode.json`: a provider `local` (llama-swap at `http://127.0.0.1:8090/v1`) with
      every picked model as `local/<id>`; the strong pick is the default model and the small model (one model
      slot, so no swapping mid-session). Your own keys and providers are kept. Background compaction and the
-     title agent are off (they would queue behind the main request). Context7 MCP is added.
+     title agent are off (they would queue behind the main request). Context7 MCP is added. The `ollama` provider
+     an older version of this setup wrote (only the model `local-coder`) is removed; any other `ollama` provider stays.
    - **All permissions by default**, in the V1 format (`"permission": {...}`) that OpenCode V1 and V2 both
      read; your own rules stay after it and still win. **Code Mode is off** (`execute` denied): local models
      write Node code there and fail.
    - **No timeouts** on model requests (OpenCode request, header and chunk timeouts at the maximum).
 8. Writes the **`opencode` wrapper** in `~/.local/bin` (Windows: `opencode.cmd`), first on PATH. It starts
    llama-swap on `127.0.0.1:8090` when the first OpenCode session starts and unloads the model and stops
-   llama-swap when the last one ends. A file there without the line `# ai-coding-setup wrapper` (your own
-   wrapper) is never overwritten; the setup prints how to switch instead.
+   llama-swap when the last one ends, and waits (up to 5 s) until llama-swap is gone, so a session started right
+   then gets a fresh one. A file there without the line `# ai-coding-setup wrapper` (your own wrapper or a
+   symlink) is never overwritten; the setup prints how to switch instead. Only an old npm link (a symlink into a
+   `node_modules` folder) is replaced by the wrapper. On Linux the line
+   `export PATH="$HOME/.local/bin:$PATH"  # ai-coding-setup PATH` is moved to the end of an existing `~/.bashrc`
+   and `~/.zshrc` on every run, after PATH lines added since (nvm's, for one); a file that already ends with it
+   is left untouched; fish gets
+   `fish/conf.d/ai-coding-setup.fish`.
 9. Installs the **agent style** you picked, for OpenCode:
    - caveman (pinned to release `v5.1.0`): the caveman installer adds a `plugin` entry to `opencode.json`.
    - ponytail: a `plugin` entry `@dietrichgebert/ponytail`.
    - Rerun with another style: the style plugins the setup installed earlier and you no longer pick are removed
-     (remembered in `style.conf` / `style.txt`). Plugins you installed yourself are left alone.
+     (remembered in `style.conf` / `style.txt`). Plugins you installed yourself are left alone. caveman's
+     uninstaller cannot be limited to one agent, so it runs with an empty home folder and sees only OpenCode's
+     config folder: Claude Code, Codex, Copilot and other agents keep their caveman.
 10. Installs **Cartographer** and **review-report** as OpenCode skills (plus `uv` to run Cartographer).
 11. Creates the **workflow helper** (both with `--workflow both`), and optionally runs it for the projects you name:
    - BMAD: **`bmad-init [dir]`** installs BMAD Method v7 (method module, OpenCode) into a project.

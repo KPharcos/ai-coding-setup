@@ -104,6 +104,14 @@ check "opencode: own keys and V2 providers kept, single-slot settings added" \
   "$(oc_get 'c.share+" "+JSON.stringify(c.providers)+" "+JSON.stringify(c.compaction)+" "+c.agent.title.disable')"
 check "opencode: llama-swap URL, context and V1 permissions" "http://127.0.0.1:8090/v1 65536 8192 allow deny" \
   "$(oc_get 'c.provider.local.options.baseURL+" "+c.provider.local.models.a.limit.context+" "+c.provider.local.models.a.limit.output+" "+c.permission["*"]+" "+c.permission.execute')"
+echo '{"provider":{"ollama":{"name":"Ollama (local)","models":{"local-coder":{}}},"mine":{"models":{"x":{}}}}}' >"$T/opencode.json"; oc_merge a
+check "F7 opencode: the old Ollama provider (only local-coder) is removed, other providers stay" "mine,local" "$(oc_get 'Object.keys(c.provider).join()')"
+echo '{"provider":{"ollama":{"models":{"local-coder":{},"qwen":{}}}}}' >"$T/opencode.json"; oc_merge a
+check "F7 opencode: an Ollama provider with other models stays" "ollama,local" "$(oc_get 'Object.keys(c.provider).join()')"
+printf '{ broken' >"$T/opencode.json"; oc_merge a 2>"$T/inv.err"; oc_merge b 2>>"$T/inv.err"
+merge MODE=oc-plugin CFG_FILE="$T/opencode.json" PLUGIN=$P
+check "F9 unparseable config: the original survives several merges as .invalid, WARN names it" "{ broken|1|local/b" \
+  "$(cat "$T/opencode.json.invalid")|$(grep -c "old file kept as $T/opencode.json.invalid" "$T/inv.err")|$(oc_get 'c.model')"
 
 echo "Questions and choice memory (setup.sh)"
 cut_out setup.sh '^if \[ -z "\$STYLE" \]' 'GSD runs parallel subagents' >"$T/q.sh"; echo true >>"$T/q.sh"
@@ -123,18 +131,19 @@ check "both from last run is the default" "caveman both bmad-init gsd-init" "$(q
 
 echo "Style plugin removal (setup.sh)"
 cut_out setup.sh '^style_on\(\)' '^echo "\$STYLE_WANT" >"\$STYLE_STATE"' >"$T/r.sh"
+# The fake npx prints the arg, HOME and OPENCODE_CONFIG_DIR it gets, and agent homes set outside (must be gone).
+mkdir -p "$T/npxbin"; printf '#!/bin/sh\necho "npx-caveman $4 ${HOME#%s/} ${OPENCODE_CONFIG_DIR#%s/} ${CLAUDE_CONFIG_DIR:-unset} ${CODEX_HOME:-unset}" >&3\n' "$T" "$T" >"$T/npxbin/npx"; chmod +x "$T/npxbin/npx"
 r_sh() {  # r_sh "old state" STYLE -> calls made, then the new state
   echo "$1" >"$T/style.conf"
-  bash -c "set -euo pipefail; CONF_DIR='$T'; DATA_DIR='$T'; STYLE=$2; OC_CONFIG=x; CFG_JS=x; CAVEMAN_REF=v
-    info(){ :; }; warn(){ echo \"warn \$*\"; }; have(){ return 0; }
-    npx(){ echo \"npx-caveman \${*: -2:1} \${CLAUDE_CONFIG_DIR#$T/}\" >&3; }; node(){ echo \"node \$MODE \${REMOVE:-} \$PLUGIN\" >&3; }
+  PATH="$T/npxbin:$PATH" CLAUDE_CONFIG_DIR=/real CODEX_HOME=/real bash -c "set -euo pipefail; CONF_DIR='$T'; DATA_DIR='$T'; STYLE=$2; OC_CONFIG='$T/oc/opencode.json'; CFG_JS=x; CAVEMAN_REF=v
+    info(){ :; }; warn(){ echo \"warn \$*\"; }; have(){ return 0; }; node(){ echo \"node \$MODE \${REMOVE:-} \$PLUGIN\" >&3; }
     . '$T/r.sh'" 3>&1 | tr '\n' ';'
   tr -s ' ' <"$T/style.conf" | sed 's/^ //'
 }
-check "switch to ponytail removes only OpenCode caveman, never Claude Code (~/.claude kept out)" \
-  "npx-caveman --uninstall no-claude;oc:ponytail" "$(r_sh 'claude:caveman oc:caveman claude:ponytail oc:ponytail' ponytail)"
+check "F8 switch to ponytail: caveman uninstall sees an empty HOME and only our OpenCode dir, no other agent home" \
+  "npx-caveman --uninstall no-claude oc unset unset;oc:ponytail" "$(r_sh 'claude:caveman oc:caveman claude:ponytail oc:ponytail' ponytail)"
 check "style none removes everything ours" \
-  "node oc-plugin 1 @dietrichgebert/ponytail;npx-caveman --uninstall no-claude;" "$(r_sh 'oc:ponytail oc:caveman' none)"
+  "node oc-plugin 1 @dietrichgebert/ponytail;npx-caveman --uninstall no-claude oc unset unset;" "$(r_sh 'oc:ponytail oc:caveman' none)"
 check "nothing recorded, nothing removed" "oc:caveman" "$(r_sh '' caveman)"
 
 echo "Model picks (setup.sh --dry-run)"
@@ -191,6 +200,14 @@ check "REQ-06 the refused id is recorded (never the default model)" "qwen4-35b-a
 check "Strata accepts: picks unchanged" "qwen4-35b-a3b-compact qwen3.5-9b-q4" "$(c_sh "$T/strata-yes" qwen4-35b-a3b-compact qwen3.5-9b-q4)"
 check "Strata missing: not run, same notice as setup.ps1, next strong row" "qwen4-35b-a3b-iq3 qwen3.5-9b-q4|1|0" \
   "$(c_sh false qwen4-35b-a3b-compact qwen3.5-9b-q4)|$(grep -c 'Strata is missing: qwen4-35b-a3b-compact cannot run\.' "$T/c.out")|$(grep -c 'refuses' "$T/c.out")"
+cut_out setup.sh '^step "Downloading models' '>"\$CHOICES"$' >"$T/dl.sh"
+mkdir -p "$T/dl"; printf '#!/bin/sh\nexit 1\n' >"$T/strata-fail"; printf '#!/bin/sh\nexit 0\n' >"$T/dl/llama"; chmod +x "$T/strata-fail" "$T/dl/llama"
+out=$(bash -c "set -euo pipefail; step(){ :; }; info(){ :; }; ok(){ echo \"ok \$*\"; }; warn(){ echo \"warn \$*\"; }; die(){ echo die; exit 1; }
+  ROWS=(); while IFS= read -r l; do ROWS+=(\"\$l\"); done < <(tail -n +2 models.tsv); . '$T/c.sh'
+  STRATA='$T/strata-fail'; LC_DIR='$T/dl'; CHOICES='$T/dl/choices.conf'; STYLE=caveman; WORKFLOW=bmad; LAST_MODELS='granite-4.0-h-tiny'; FAILED=''
+  PICKS=(qwen4-35b-a3b-compact qwen3.5-9b-q4); . '$T/dl.sh'")
+check "F2 a failed Strata pre-launch is not saved, so the next run launches it again" "1|ok qwen3.5-9b-q4 ready|LAST_MODELS=granite-4.0-h-tiny\\ qwen3.5-9b-q4" \
+  "$(grep -c 'Strata could not start qwen4-35b-a3b-compact' <<<"$out")|$(grep '^ok' <<<"$out")|$(grep '^LAST_MODELS=' "$T/dl/choices.conf")"
 
 echo "llama.cpp install (setup.sh, stubbed download)"
 cut_out setup.sh '^LLAMA_SERVER="\$LC_DIR/llama-server"' '^fi$' >"$T/lc.sh"
@@ -213,33 +230,68 @@ check "llama.cpp: a failed download keeps the old build, the next run retries" "
 rm "$T/lc/llama-server"; : >"$T/lc.log"; lc_sh cpu
 check "llama.cpp: a missing llama-server is installed again" "1|yes" "$(wc -l <"$T/lc.log")|$([ -f "$T/lc/llama-server" ] && echo yes)"
 
+echo "Real OpenCode lookup, PATH lines, Strata pin (setup.sh)"
+mkdir -p "$T/f1/bin" "$T/f1/real"; ln -s "$T/f1" "$T/f1link"
+printf '#!/bin/sh\n' >"$T/f1/bin/opencode"; cp "$T/f1/bin/opencode" "$T/f1/real/opencode"; chmod +x "$T/f1/bin/opencode" "$T/f1/real/opencode"
+check "F1 the wrapper is never the real OpenCode (PATH entry with a trailing slash, wrapper path through a symlink)" "$T/f1/real/opencode" \
+  "$(PATH="$T/f1/bin/:$T/f1/real:$PATH" bash -c "$(sed -n '/^oc_real()/p' setup.sh); DATA_DIR='$T/f1/none'; BIN_DIR='$T/f1link/bin'; oc_real")"
+rm "$T/f1/bin/opencode"; ln -s "$T/f1/real/opencode" "$T/f1/bin/opencode"
+check "F1 opencode in ~/.local/bin is a link to a real one elsewhere on PATH: that real one is used" "$T/f1/real/opencode" \
+  "$(PATH="$T/f1/bin:$T/f1/real:$PATH" bash -c "$(sed -n '/^oc_real()/p' setup.sh); DATA_DIR='$T/f1/none'; BIN_DIR='$T/f1/bin'; oc_real")"
+rm "$T/f1/bin/opencode"; printf '#!/bin/sh\n' >"$T/f1/bin/opencode"; chmod +x "$T/f1/bin/opencode"
+cut_out setup.sh '^for rc in ' '^done$' >"$T/rc.sh"
+mkdir -p "$T/rc/dots"; ln -s "$T/rc/dots/bashrc" "$T/rc/.bashrc"
+printf 'alias a=b\nexport PATH="$HOME/.local/bin:$PATH"  # ai-coding-setup PATH\nexport NVM_DIR=x\nPATH="$NVM_DIR/bin:$PATH"' >"$T/rc/dots/bashrc"
+HOME="$T/rc" bash "$T/rc.sh"; HOME="$T/rc" bash "$T/rc.sh"
+check "F6 our PATH line moves after later PATH lines, once, the symlinked rc stays a link, no .zshrc made" \
+  "export PATH=\"\$HOME/.local/bin:\$PATH\"  # ai-coding-setup PATH|1|4|link|no" \
+  "$(grep PATH "$T/rc/.bashrc" | tail -1)|$(grep -c 'ai-coding-setup PATH' "$T/rc/.bashrc")|$(wc -l <"$T/rc/.bashrc")|$([ -L "$T/rc/.bashrc" ] && echo link)|$([ -e "$T/rc/.zshrc" ] && echo yes || echo no)"
+ino=$(stat -c %i "$T/rc/dots/bashrc"); HOME="$T/rc" bash "$T/rc.sh"
+check "F6 an rc that already ends with our line is not rewritten (same inode)" "$ino" "$(stat -c %i "$T/rc/dots/bashrc")"
+check "F10 Strata's installer and its download feed come from the pinned tag v0.2.36, never latest" "v0.2.36|v0.2.36|1|1|0|1|1" \
+  "$(sed -n 's/^STRATA_REF="\([^"]*\)".*/\1/p' setup.sh)|$(sed -n "s/^\$StrataRef *= '\([^']*\)'.*/\1/p" setup.ps1)|$(grep -cF 'Strata/releases/download/$STRATA_REF/install.sh' setup.sh)|$(grep -cF '"irm $env:STRATA_FEED/install.ps1 | iex") | Out-Null; Remove-Item Env:STRATA_FEED' setup.ps1)|$(cat setup.sh setup.ps1 | grep -c 'Strata/releases/latest')|$(grep -cF 'STRATA_FEED="https://github.com/Niko1221/Strata/releases/download/$STRATA_REF" sh' setup.sh)|$(grep -cF '$env:STRATA_FEED = "https://github.com/Niko1221/Strata/releases/download/$StrataRef"' setup.ps1)"
+
 echo "opencode wrapper (REQ-07 and the auto-stop)"
 cut_out setup.sh '^WRAP_NOTICE=""' '^fi$' >"$T/w.sh"
-w_sh() {  # writes $T/bin/opencode the way setup.sh does; prints the notice, if any
-  bash -c "set -euo pipefail; ok(){ :; }; warn(){ :; }; BIN_DIR='$T/bin'; OC_WRAPPER='$T/bin/opencode'; WRAP_MARK='# ai-coding-setup wrapper'
-    SRC_DIR=.; OC_REAL='$T/real-opencode'; LS_CONFIG='$T/swap.yaml'; SWAP_URL=x; . '$T/w.sh'; echo \"\$WRAP_NOTICE\""
+w_sh() {  # writes $W_BIN/opencode the way setup.sh does; prints info lines and the notice, if any
+  bash -c "set -euo pipefail; ok(){ :; }; warn(){ :; }; info(){ echo \"info \$*\"; }; BIN_DIR=\$W_BIN; OC_WRAPPER=\$W_BIN/opencode; WRAP_MARK='# ai-coding-setup wrapper'
+    SRC_DIR=.; OC_REAL=\$W_REAL; LS_CONFIG=\$W_CFG; SWAP_URL=x; . '$T/w.sh'; echo \"\$WRAP_NOTICE\""
 }
+export W_BIN="$T/bin" W_REAL="$T/real-opencode" W_CFG="$T/swap.yaml"
 mkdir -p "$T/bin"; printf '#!/bin/sh\necho mine\n' >"$T/bin/opencode"; cp "$T/bin/opencode" "$T/own"
 notice=$(w_sh)
 check "REQ-07 own opencode is not overwritten, a notice says how to enable the wrapper" "same|1" \
   "$(cmp -s "$T/own" "$T/bin/opencode" && echo same)|$(grep -c 'move it away and rerun' <<<"$notice")"
+rm "$T/bin/opencode"; ln -s "$T/own" "$T/bin/opencode"; notice=$(w_sh)
+check "F3 a symlink elsewhere is kept, with the notice" "link|1" "$([ -L "$T/bin/opencode" ] && echo link)|$(grep -c 'move it away and rerun' <<<"$notice")"
+NM="$T/nm/node_modules/@opencode/cli/bin"; mkdir -p "$NM"; printf '#!/bin/sh\necho npm\n' >"$NM/opencode"; cp "$NM/opencode" "$T/npm.orig"
+rm "$T/bin/opencode"; ln -s "$NM/opencode" "$T/bin/opencode"; out=$(w_sh)
+check "F3 an old npm link is replaced by the wrapper (info line), the npm file is untouched" "file|1|1|same" \
+  "$([ -f "$T/bin/opencode" ] && [ ! -L "$T/bin/opencode" ] && echo file)|$(grep -c '^# ai-coding-setup wrapper$' "$T/bin/opencode")|$(grep -c '^info Replacing the npm link' <<<"$out")|$(cmp -s "$T/npm.orig" "$NM/opencode" && echo same)"
 rm "$T/bin/opencode"; w_sh >/dev/null; w_sh >/dev/null
 check "wrapper written with marker and paths, a rerun rewrites it" "1|0|$T/real-opencode" \
   "$(grep -c '^# ai-coding-setup wrapper$' "$T/bin/opencode")|$(grep -c '@[A-Z_]*@' "$T/bin/opencode")|$(grep -o "^'[^']*'" "$T/bin/opencode" | tr -d "'")"
 # Fakes for everything the wrapper calls except flock: it must start llama-swap, run OpenCode, then unload and stop.
+# The fake llama-swap answers /health until 0.3 s after pkill.
 mkdir -p "$T/fake"; L="$T/calls"
 printf '#!/bin/sh\ncase "$*" in *health*) [ -e "%s/started" ] ;; *unload*) echo unload >>"%s" ;; esac\n' "$T" "$L" >"$T/fake/curl"
-printf '#!/bin/sh\necho "start ${1##*/} $2 $3 $4 $5" >>"%s"; touch "%s/started"\n' "$L" "$T" >"$T/fake/setsid"
-printf '#!/bin/sh\necho "pkill $*" >>"%s"\n' "$L" >"$T/fake/pkill"
+printf '#!/bin/sh\necho "start $1 $2 $3 $4 $5" >>"%s"; touch "%s/started"\n' "$L" "$T" >"$T/fake/setsid"
+printf '#!/bin/sh\necho "pkill $*" >>"%s"; (sleep 0.3; rm -f "%s/started") >/dev/null 2>&1 9>&- &\n' "$L" "$T" >"$T/fake/pkill"
 printf '#!/bin/sh\necho "opencode $*" >>"%s"\n' "$L" >"$T/real-opencode"
 chmod +x "$T/fake/"* "$T/real-opencode"
-PATH="$T/fake:$PATH" XDG_STATE_HOME="$T/state" sh "$T/bin/opencode" run hi; sleep 0.2
+PATH="$T/fake:$PATH" XDG_STATE_HOME="$T/state" sh "$T/bin/opencode" run hi
+check "F5 the last session returns only once llama-swap no longer answers" "gone" "$([ -e "$T/started" ] && echo running || echo gone)"
 check "wrapper: starts llama-swap on 8090, runs OpenCode, then unloads and stops llama-swap" \
-  "start llama-swap -config $T/swap.yaml -listen 127.0.0.1:8090;opencode run hi;unload;pkill -x llama-swap;" "$(tr '\n' ';' <"$L")"
-rm -f "$L"; flock -s "$T/state/llama-swap/sessions.lock" sleep 3 & sleep 0.2
+  "start $T/bin/llama-swap -config $T/swap.yaml -listen 127.0.0.1:8090;opencode run hi;unload;pkill -x llama-swap;" "$(tr '\n' ';' <"$L")"
+rm -f "$L"; touch "$T/started"; flock -s "$T/state/llama-swap/sessions.lock" sleep 3 & sleep 0.2
 PATH="$T/fake:$PATH" XDG_STATE_HOME="$T/state" sh "$T/bin/opencode" second
 check "wrapper: another session open, nothing is stopped" "opencode second;" "$(tr '\n' ';' <"$L")"
 wait
+D="$T/it's & co"; mkdir -p "$D/bin"; cp "$T/real-opencode" "$D/opencode"
+W_BIN="$D/bin" W_REAL="$D/opencode" W_CFG="$D/swap.yaml" w_sh >/dev/null
+rm -f "$L" "$T/started"; PATH="$T/fake:$PATH" XDG_STATE_HOME="$T/state" sh "$D/bin/opencode" run hi
+check "F4 paths with ' and & reach llama-swap and OpenCode exactly" \
+  "start $D/bin/llama-swap -config $D/swap.yaml -listen 127.0.0.1:8090;opencode run hi;unload;pkill -x llama-swap;" "$(tr '\n' ';' <"$L")"
 
 if [ "$HAVE_PWSH" -eq 1 ]; then
   echo "Questions and style removal (setup.ps1)"
@@ -249,16 +301,16 @@ if [ "$HAVE_PWSH" -eq 1 ]; then
 param($T)
 function Info($t) {} function Warn($t) {} function Die($t) { throw $t } function Ask($q, $d) { $d } function Have($c) { $true }
 function Write-Utf8NoBom($p, $t) { [IO.File]::WriteAllText($p, $t) }
-function Run($Exe, $Arguments, [switch]$Quiet) { $script:calls += "$Exe $($Arguments -join ' ') $(Split-Path -Leaf $env:CLAUDE_CONFIG_DIR)"; 0 }
+function Run($Exe, $Arguments, [switch]$Quiet) { $script:calls += "$Exe $($Arguments -join ' ') $(Split-Path -Leaf $env:CLAUDE_CONFIG_DIR) $(Split-Path -Leaf $env:USERPROFILE) $(Split-Path -Leaf $env:CODEX_HOME) $(Split-Path -Leaf $env:OPENCODE_CONFIG_DIR)"; 0 }
 function Invoke-MergeConfig($v) { $script:calls += "merge $($v.MODE) $($v.REMOVE) $($v.PLUGIN)"; 0 }
 $Weak = $false
 $Style = ''; $Workflow = ''; $last = [pscustomobject]@{ style = ''; workflow = '' }; . "$T/q.ps1"; "1 $Style $Workflow $($InitCmds -join ' ')"
 $Style = ''; $Workflow = ''; $last = [pscustomobject]@{ style = 'both'; workflow = 'gsd' }; . "$T/q.ps1"; "2 $Style $Workflow"
 $Style = 'PONYTAIL'; $Workflow = 'GSD'; . "$T/q.ps1"; "3 $Style $Workflow"
 try { $Style = 'bad'; . "$T/q.ps1"; '4 no-stop' } catch { '4 stopped' }
-$DataDir = $T; $OcConfig = 'x'; $CavemanRef = 'v'; $Style = 'ponytail'; $script:calls = @()
+$DataDir = $T; $OcConfig = "$T/oc/opencode.json"; $CavemanRef = 'v'; $Style = 'ponytail'; $script:calls = @(); $home0 = $env:HOME; $env:CODEX_HOME = "/real"
 Set-Content "$T/style.txt" 'claude:caveman oc:caveman claude:ponytail oc:ponytail'
-. "$T/r.ps1"; "5 $($script:calls -join ';') | $(Get-Content "$T/style.txt" -Raw)"
+. "$T/r.ps1"; "5 $($script:calls -join ';') | $(Get-Content "$T/style.txt" -Raw)"; "7 $($env:HOME -eq $home0) $env:CODEX_HOME $($null -eq $env:OPENCODE_CONFIG_DIR)"
 $Style = ''; $Workflow = ''; $last = [pscustomobject]@{ style = ''; workflow = 'both' }; . "$T/q.ps1"; "6 $Workflow $($InitCmds -join ' ')"
 PS
   out=$(pwsh -NoProfile -File "$T/t.ps1" "$T")
@@ -267,8 +319,11 @@ PS
   check "PS1 flags are lowercased" "3 ponytail gsd" "$(sed -n 3p <<<"$out")"
   check "PS1 bad -Style stops" "4 stopped" "$(sed -n 4p <<<"$out")"
   check "PS1 both from last run makes both helpers" "6 both bmad-init gsd-init" "$(grep "^6 " <<<"$out")"
-  check "PS1 switch to ponytail removes only OpenCode caveman (~/.claude kept out)" \
-    "5 npx.cmd -y github:JuliusBrussee/caveman#v -- --uninstall --non-interactive no-claude | oc:ponytail" "$(sed -n 5p <<<"$out")"
+  check "PS1 F8 switch to ponytail: caveman uninstall sees empty agent homes and only our OpenCode dir" \
+    "5 npx.cmd -y github:JuliusBrussee/caveman#v -- --uninstall --non-interactive no-claude no-claude no-claude oc | oc:ponytail" "$(sed -n 5p <<<"$out")"
+  check "PS1 F8 the environment is restored after the uninstall" "7 True /real True" "$(grep '^7 ' <<<"$out")"
+  check "PS1 F1 the wrapper is never the real OpenCode (trailing separators on PATH and BinDir)" "$T/f1/real/opencode" \
+    "$(pwsh -NoProfile -Command "\$env:PATH = '$T/f1/bin/:$T/f1/real'; \$BinDir = '$T/f1/bin/'; $(sed -n '/^function Get-OcReal/p' setup.ps1); Get-OcReal")"
 
   echo "Model picks (setup.ps1 -DryRun, Windows env faked)"
   mkdir -p "$T/win"

@@ -27,6 +27,7 @@ set -euo pipefail
 SCRIPT_VERSION="2.0.0"
 CONTEXT7_URL="https://mcp.context7.com/mcp"
 CAVEMAN_REF="v5.1.0"  # shortcut: caveman pinned to a release tag, bump it to upgrade
+STRATA_REF="v0.2.36"  # shortcut: Strata pinned to a release tag, bump it to upgrade
 OC_PKG="@opencode/cli@2"
 SWAP_URL="http://127.0.0.1:8090"
 RAW_URL="https://raw.githubusercontent.com/KPharcos/ai-coding-setup/main"
@@ -42,7 +43,7 @@ WRAP_MARK="# ai-coding-setup wrapper"
 
 # --------------------------------------------------------------- arguments ---
 ASSUME_YES=0; DRY_RUN=0; STYLE=""; WORKFLOW=""; MODEL_OVERRIDE=""; HW_MODE=""; C7_KEY=""; C7_KEY_SET=0
-WITH_EXTRAS=1; SIMULATE=""; PROJECTS=(); a=""; p=""; REFUSED=""
+WITH_EXTRAS=1; SIMULATE=""; PROJECTS=(); a=""; p=""; REFUSED=""; FAILED=""
 usage() { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0; }
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -180,8 +181,7 @@ strata_fallback() {
   done
   read -r -a PICKS <<<"${PICKS[*]}"
 }
-CHOICES="$CONF_DIR/choices.conf"
-LAST_STYLE=""; LAST_WORKFLOW=""; LAST_MODELS=""
+CHOICES="$CONF_DIR/choices.conf"; LAST_STYLE=""; LAST_WORKFLOW=""; LAST_MODELS=""
 # shellcheck disable=SC1090
 [ -f "$CHOICES" ] && . "$CHOICES"
 step "Models for this machine"
@@ -324,8 +324,8 @@ ok "Node.js $(node -v), npm $(npm -v)"
 
 # ----------------------------------------------------------------- OpenCode ---
 step "OpenCode"
-# The real OpenCode: anything but our wrapper in ~/.local/bin (a per-user npm install goes to $DATA_DIR/npm).
-oc_real() { local p; for p in "$DATA_DIR/npm/bin/opencode" $(type -ap opencode); do [ "$p" != "$OC_WRAPPER" ] && [ -x "$p" ] && { echo "$p"; return; }; done; }
+# The real OpenCode: anything outside ~/.local/bin, dirs compared resolved (its own link not followed); npm per user: $DATA_DIR/npm.
+oc_real() { local p b; b=$(cd "$BIN_DIR" 2>/dev/null && pwd -P); for p in "$DATA_DIR/npm/bin/opencode" $(type -ap opencode); do [ "$(cd "$(dirname "$p")" 2>/dev/null && pwd -P)" != "$b" ] && [ -x "$p" ] && { echo "$p"; return; }; done; }
 oc_v2() { OC_REAL=$(oc_real); [ -n "$OC_REAL" ] && grep -qE '^(opencode )?v?2\.' <<<"$("$OC_REAL" --version 2>/dev/null)"; }
 # V2 lives in @opencode/cli (opencode-ai is legacy V1); pinned to the major so a V3 cannot break the setup.
 # Runs, not just exists: npm 12+ skips install scripts by default, which leaves a dead 'opencode' shim.
@@ -382,8 +382,8 @@ if [ -n "$STRATA" ]; then
   step "Strata"
   if ! have strata; then
     info "Installing Strata (official installer, no sudo)"
-    curl -fsSL https://github.com/Niko1221/Strata/releases/latest/download/install.sh -o "$DATA_DIR/strata-install.sh" \
-      && sh "$DATA_DIR/strata-install.sh" || warn "Strata install failed."
+    curl -fsSL https://github.com/Niko1221/Strata/releases/download/$STRATA_REF/install.sh -o "$DATA_DIR/strata-install.sh" \
+      && STRATA_FEED="https://github.com/Niko1221/Strata/releases/download/$STRATA_REF" sh "$DATA_DIR/strata-install.sh" || warn "Strata install failed."
     hash -r
   fi
   # 'false' when missing: every --plan check fails, so the fallback picks llama.cpp rows
@@ -409,15 +409,15 @@ for id in "${PICKS[@]}"; do
   find_row "$id"
   info "$id ($R_SIZE GB, $R_ENGINE)"
   # Strata fetches its engine and model on the first launch: start it once now, then stop it. Not again on a
-  # rerun: a launch would restart a running engine.
+  # rerun (a launch would restart a running engine); a failed launch is not saved, so the next run tries again.
   if [ "$R_ENGINE" = strata ]; then [[ " $LAST_MODELS " == *" $id "* ]] || { "$STRATA" launch --family "${R_HF%%:*}" --model "${R_HF#*:}" --yes --no-tui \
-      && "$STRATA" launch --stop >/dev/null || { warn "Strata could not start $id; the first OpenCode request will try again."; continue; }; }
+      && "$STRATA" launch --stop >/dev/null || { warn "Strata could not start $id; the first OpenCode request will try again."; FAILED="$FAILED $id"; continue; }; }
   else
     "$LC_DIR/llama" download -hf "$R_HF" --no-mmproj || die "Could not download $id ($R_HF)."
   fi
   ok "$id ready"
 done
-ALL_MODELS="$LAST_MODELS"; for id in "${PICKS[@]}"; do [[ " $ALL_MODELS " == *" $id "* ]] || ALL_MODELS="$ALL_MODELS $id"; done
+ALL_MODELS="$LAST_MODELS"; for id in "${PICKS[@]}"; do [[ " $ALL_MODELS $FAILED " == *" $id "* ]] || ALL_MODELS="$ALL_MODELS $id"; done
 printf 'LAST_STYLE=%q\nLAST_WORKFLOW=%q\nLAST_MODELS=%q\n' "$STYLE" "$WORKFLOW" "${ALL_MODELS# }" >"$CHOICES"
 
 # ---------------------------------------------------- llama-swap + OpenCode ---
@@ -445,15 +445,17 @@ MODE=opencode CFG_FILE="$OC_CONFIG" MODELS="[${OC_JSON#,}]" MODEL="$STRONG" BASE
   C7_URL="$CONTEXT7_URL" C7_KEY="$C7_KEY" node "$CFG_JS"
 ok "Configured $OC_CONFIG (provider 'local', default local/$STRONG, Context7, all permissions, Code Mode off)"
 # The wrapper is the 'opencode' command: it starts llama-swap and stops it with the last session.
-# Never over a file without our marker line (your own wrapper or script).
+# Never over a file without our marker line (your own wrapper or script); an old npm link there is replaced.
 WRAP_NOTICE=""
-if [ -e "$OC_WRAPPER" ] && ! grep -qF "$WRAP_MARK" "$OC_WRAPPER"; then
+[ -L "$OC_WRAPPER" ] && [[ "$(readlink -f "$OC_WRAPPER")" == */node_modules/* ]] && { info "Replacing the npm link $OC_WRAPPER with the wrapper"; rm -f "$OC_WRAPPER"; }
+if { [ -e "$OC_WRAPPER" ] || [ -L "$OC_WRAPPER" ]; } && ! grep -qsF "$WRAP_MARK" "$OC_WRAPPER"; then
   WRAP_NOTICE="Kept $OC_WRAPPER: this setup did not write it (your own script, or an OpenCode that npm installed there). To use the setup's wrapper (starts and stops the local models), move it away and rerun the setup. Or start llama-swap yourself: $BIN_DIR/llama-swap -config $LS_CONFIG -listen 127.0.0.1:8090"
   warn "$WRAP_NOTICE"
 else
-  t=$(cat "$SRC_DIR/opencode-wrapper.sh")
-  t=${t//@OPENCODE@/$OC_REAL}; t=${t//@LLAMA_SWAP@/$BIN_DIR/llama-swap}; t=${t//@CONFIG@/$LS_CONFIG}
-  printf '%s\n' "$t" >"$OC_WRAPPER"; chmod +x "$OC_WRAPPER"
+  # The paths go into '...' in the template: escape ' and quote the replacement (bash 5.2 would expand & in it).
+  sq() { printf '%s' "${1//\'/\'\\\'\'}"; }; t=$(cat "$SRC_DIR/opencode-wrapper.sh")
+  t=${t//@OPENCODE@/"$(sq "$OC_REAL")"}; t=${t//@LLAMA_SWAP@/"$(sq "$BIN_DIR/llama-swap")"}; t=${t//@CONFIG@/"$(sq "$LS_CONFIG")"}
+  rm -f "$OC_WRAPPER"; printf '%s\n' "$t" >"$OC_WRAPPER"; chmod +x "$OC_WRAPPER"
   ok "Wrapper created: $OC_WRAPPER (starts llama-swap on $SWAP_URL, stops it with the last session)"
 fi
 
@@ -462,8 +464,7 @@ style_on() { [ "$STYLE" = "$1" ] || [ "$STYLE" = "both" ]; }
 # Remove style plugins an earlier run installed that are no longer picked.
 # Only what this setup installed (listed in style.conf); plugins you added yourself stay.
 # Claude Code entries from older versions are left alone: this setup no longer touches Claude Code.
-STYLE_STATE="$CONF_DIR/style.conf"
-STYLE_WANT=""
+STYLE_STATE="$CONF_DIR/style.conf"; STYLE_WANT=""
 for s in caveman ponytail; do style_on "$s" && STYLE_WANT="$STYLE_WANT oc:$s"; done
 STYLE_OLD=""; [ -f "$STYLE_STATE" ] && STYLE_OLD=$(cat "$STYLE_STATE")
 for e in $STYLE_OLD; do
@@ -471,9 +472,9 @@ for e in $STYLE_OLD; do
   case "$e" in
     oc:ponytail) info "Removing $e (no longer picked)"
       MODE=oc-plugin REMOVE=1 CFG_FILE="$OC_CONFIG" PLUGIN="@dietrichgebert/ponytail" node "$CFG_JS" || warn "Could not remove ponytail from $OC_CONFIG." ;;
-    # caveman's uninstaller cannot be limited to one agent; an empty CLAUDE_CONFIG_DIR keeps it out of ~/.claude.
+    # caveman's uninstaller cannot be limited to one agent: env -i and an empty HOME hide all but our OpenCode dir.
     oc:caveman) info "Removing $e (no longer picked)"; mkdir -p "$DATA_DIR/no-claude"
-      CLAUDE_CONFIG_DIR="$DATA_DIR/no-claude" npm_config_allow_git=root npx -y "github:JuliusBrussee/caveman#$CAVEMAN_REF" -- --uninstall --non-interactive </dev/null >/dev/null 2>&1 \
+      env -i PATH="$PATH" HOME="$DATA_DIR/no-claude" OPENCODE_CONFIG_DIR="$(dirname "$OC_CONFIG")" npm_config_allow_git=root npx -y "github:JuliusBrussee/caveman#$CAVEMAN_REF" -- --uninstall --non-interactive </dev/null >/dev/null 2>&1 \
       || warn "Could not remove caveman. Run: npx -y github:JuliusBrussee/caveman -- --uninstall" ;;
   esac
 done
@@ -546,9 +547,9 @@ for p in "${PROJECTS[@]:-}"; do
 done
 
 # ------------------------------------------------------------------ PATH ---
-# ~/.local/bin first, so 'opencode' is the wrapper and not npm's OpenCode.
+# ~/.local/bin first: our line moves after nvm's and others, unless already last (a symlinked rc stays a link).
 for rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
-  [ -f "$rc" ] && ! grep -q 'ai-coding-setup PATH' "$rc" && printf '\nexport PATH="$HOME/.local/bin:$PATH"  # ai-coding-setup PATH\n' >>"$rc"
+  [ -f "$rc" ] && [[ "$(grep -v '^[[:space:]]*$' "$rc" | tail -1)" != *'# ai-coding-setup PATH' ]] && sed -i --follow-symlinks -e '/# ai-coding-setup PATH$/d' -e '$a\' "$rc" && echo 'export PATH="$HOME/.local/bin:$PATH"  # ai-coding-setup PATH' >>"$rc"
 done
 FISH_D="${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d"
 have fish && mkdir -p "$FISH_D" && echo 'fish_add_path -mP $HOME/.local/bin  # ai-coding-setup PATH' >"$FISH_D/ai-coding-setup.fish"

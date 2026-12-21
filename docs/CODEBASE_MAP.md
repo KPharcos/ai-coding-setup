@@ -7,7 +7,7 @@ total_files: 15
 
 Installer for a local AI coding setup: it shows a model catalog fitted to the machine, installs OpenCode, llama.cpp, llama-swap (and Strata when a Strata row is picked), downloads the picked models, writes the llama-swap and OpenCode configs plus an `opencode` wrapper, adds style plugins, a BMAD/GSD workflow helper, Context7 MCP and extras, then verifies. Two parallel ports of the same logic: `setup.sh` (Linux, bash) and `setup.ps1` (Windows PowerShell 5.1). It never installs or touches Ollama, Claude Code or Copilot, and never uninstalls what an earlier version installed.
 
-Line numbers below are as of the mapping date (HEAD 274e12e); they drift with every edit.
+Line numbers below are as of the mapping date (HEAD 274e12e); they drift with every edit (the review fixes after 2fdfcad shifted them by a line or two).
 
 ## System Overview
 
@@ -53,7 +53,7 @@ graph TB
 ## Directory Structure
 
 ```
-setup.sh              Linux installer (598 lines, limit < 600); header comment is also --help (lines 2-24)
+setup.sh              Linux installer (599 lines, limit < 600); header comment is also --help (lines 2-24)
 setup.ps1             Windows port (599 lines, limit < 600), must stay PowerShell 5.1 compatible
 setup.cmd             Double-click launcher: powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0setup.ps1" %*
 models.tsv            Model catalog shared by both scripts (tab separated, header line, order = priority)
@@ -77,7 +77,7 @@ tests/smoke.sh        Slow network check with real npm packages (bmad/gsd helper
 | Lines | Section |
 |------|---------|
 | 1-24 | Header = `--help` text (`usage()` prints `sed -n '2,24p'`) |
-| 25-42 | Constants: `SCRIPT_VERSION`, `SWAP_URL` (127.0.0.1:8090), `RAW_URL`, `OC_PKG`, caveman ref, dirs, `WRAP_MARK` |
+| 25-42 | Constants: `SCRIPT_VERSION`, `SWAP_URL` (127.0.0.1:8090), `RAW_URL`, `OC_PKG`, caveman and Strata refs, dirs, `WRAP_MARK` |
 | 43-65 | Flag parsing (`--mode` → `HW_MODE`, bad value exits 2) |
 | 66-117 | Helpers (`step info ok warn die have ask ask_yn fge fcalc`), logging, sudo, `SRC_DIR` |
 | 119-151 | Hardware detection (nvidia-smi, AMD sysfs, disk), `--simulate` |
@@ -94,12 +94,12 @@ tests/smoke.sh        Slow network check with real npm packages (bmad/gsd helper
 **Flags**: `-y/--yes`, `--style caveman|ponytail|both|none`, `--workflow bmad|gsd|both`, `--model id[,id...]`, `--mode gpu|cpu|hybrid`, `--project <dir>` (repeatable), `--context7-key`, `--no-extras`, `--dry-run`, `--simulate RAM,VRAM[,DISK]`, `-h`.
 
 **Writes**:
-- `${XDG_DATA_HOME:-~/.local/share}/ai-coding-setup/`: logs, `llama.cpp/` (with `variant.txt`; `llama.cpp.new/` while installing), `strata-install.sh`, `npm/` (per-user npm prefix when needed), `src/` clones, `no-claude/` (empty dir for the caveman uninstaller)
+- `${XDG_DATA_HOME:-~/.local/share}/ai-coding-setup/`: logs, `llama.cpp/` (with `variant.txt`; `llama.cpp.new/` while installing), `strata-install.sh`, `npm/` (per-user npm prefix when needed), `src/` clones, `no-claude/` (empty HOME for the caveman uninstaller)
 - `${XDG_CONFIG_HOME:-~/.config}/ai-coding-setup/`: `choices.conf` (`LAST_STYLE LAST_WORKFLOW LAST_MODELS`), `style.conf`
 - `~/.local/bin/`: `opencode` (wrapper, only if missing or ours), `llama-swap`, `bmad-init`, `gsd-init`
 - `~/.config/llama-swap/config.yaml`, `~/.config/opencode/opencode.json`, `~/.config/opencode/skills/`, `${GSD_HOME:-~}/.gsd/defaults.json` (GSD); config paths follow `XDG_CONFIG_HOME`
 - Models: Hugging Face cache (`~/.cache/huggingface/hub`) and Strata's own data folder
-- `~/.bashrc`, `~/.zshrc`: PATH line with marker `# ai-coding-setup PATH`; `${XDG_CONFIG_HOME:-~/.config}/fish/conf.d/ai-coding-setup.fish` (`fish_add_path -mP`) when fish is installed
+- `~/.bashrc`, `~/.zshrc` (only existing ones): PATH line with marker `# ai-coding-setup PATH`, deleted and appended again when it is not already the file's last non-blank line, so it comes after later PATH lines (`sed -i --follow-symlinks`, a symlinked rc stays a link; an rc already ending with it is not rewritten); `${XDG_CONFIG_HOME:-~/.config}/fish/conf.d/ai-coding-setup.fish` (`fish_add_path -mP`) when fish is installed
 
 ### setup.ps1 / setup.cmd
 
@@ -146,23 +146,23 @@ Columns: `id mode role engine min_vram min_ram size_gb ctx hf args` (`args` `-` 
 ### merge-config.js
 
 `MODE=`:
-- `opencode`: `provider.local` (`@ai-sdk/openai-compatible`, `baseURL` = llama-swap `/v1`, timeouts 2147483647, one model per `MODELS` entry with `limit.context = ctx`, `output = ctx/8`), `model` = `small_model` = `local/<MODEL>`, defaults `compaction.background=false` and `agent.title.disable=true` (a user's own value wins), `mcp.context7` (replaced whole every run: a rerun without a key drops a stored key), `permission {'*':'allow', execute:'deny'}` (user rules merged after; V2 `permissions` array converted). Other keys (also a user's V2 `providers`) are kept.
+- `opencode`: removes `provider.ollama` when its models are exactly `{local-coder}` (what pre-rewrite versions wrote), any other `ollama` provider stays; `provider.local` (`@ai-sdk/openai-compatible`, `baseURL` = llama-swap `/v1`, timeouts 2147483647, one model per `MODELS` entry with `limit.context = ctx`, `output = ctx/8`), `model` = `small_model` = `local/<MODEL>`, defaults `compaction.background=false` and `agent.title.disable=true` (a user's own value wins), `mcp.context7` (replaced whole every run: a rerun without a key drops a stored key), `permission {'*':'allow', execute:'deny'}` (user rules merged after; V2 `permissions` array converted). Other keys (also a user's V2 `providers`) are kept.
 - `llama-swap`: text edit of the YAML. Adds `globalTTL: 1800` / `healthCheckTimeout: 600` / `models:` only if missing; replaces only blocks it wrote (marker line `# ai-coding-setup: this entry is rewritten on every run`) whose key is a `MODELS` id; an unmarked user entry with a picked id is kept and a warning printed. Unmarked includes entries written before the marker existed (commit 18141ee); they are never updated, only warned about. Marked blocks of picked ids are dropped and re-appended at the end of `models:` (their position moves); marked blocks of other ids stay. Keys are read whole (`"gpt-oss-20b:high":`). Appends `"id":` blocks (marker, `name`, `cmd: |`, optional `cmdStop`/`proxy` + `unloadTimeout: 60`). Everything else stays byte-for-byte, BOM and CRLF included.
 - `oc-plugin`: add/remove `plugin[]` entries (`REMOVE=1`).
 - `json-defaults`: `DEFAULTS` only where missing, `OVERRIDE` always (GSD `defaults.json`).
-- `read()` copies the file to `<file>.bak` on every read of an existing file (all modes). `load()` strips a BOM and tolerates only whole-line `//` comments and trailing commas; an unparseable file prints WARN, starts from `{}` and is overwritten, so the original survives only in `.bak` until the next merge.
+- `read()` copies the file to `<file>.bak` on every read of an existing file (all modes). `load()` strips a BOM and tolerates only whole-line `//` comments and trailing commas; an unparseable file is copied to `<file>.invalid`, prints a WARN naming it, starts from `{}` and is overwritten (`.bak` is rewritten by every later merge, `.invalid` keeps the original).
 
 ### opencode wrapper
 
-`opencode-wrapper.sh`: counts sessions with `flock` on `$XDG_STATE_HOME/llama-swap/sessions.lock`; starts `llama-swap -config ... -listen 127.0.0.1:8090` with `setsid` if `/health` fails; runs the real OpenCode; the last session posts `/api/models/unload` and runs `pkill -x llama-swap`. State and log: `${XDG_STATE_HOME:-~/.local/state}/llama-swap/` (`sessions.lock`, `llama-swap.log`).
+`opencode-wrapper.sh`: counts sessions with `flock` on `$XDG_STATE_HOME/llama-swap/sessions.lock`; starts `llama-swap -config ... -listen 127.0.0.1:8090` with `setsid` if `/health` fails; runs the real OpenCode; the last session posts `/api/models/unload`, runs `pkill -x llama-swap` and polls `/health` (`--max-time 1`) until it fails (50 × 0.1 s), so a session started meanwhile starts a fresh llama-swap. Linux only: setup.sh puts the paths into the template single-quote-escaped, with a quoted replacement (bash 5.2 `patsub_replacement` would expand `&`), and replaces an old npm link at `~/.local/bin/opencode` (a symlink resolving into a `node_modules` folder) with the wrapper, with an info line. State and log: `${XDG_STATE_HOME:-~/.local/state}/llama-swap/` (`sessions.lock`, `llama-swap.log`).
 
-`opencode-wrapper.ps1`: waits up to 5 s for `/health`, unload call with a 90 s timeout, then `Stop-Process -Name llama-swap -Force`, exits with OpenCode's code. Line 2 is the marker `# ai-coding-setup wrapper`; a file without it is never overwritten (`WRAP_NOTICE`).
+`opencode-wrapper.ps1`: waits up to 5 s for `/health`, unload call with a 90 s timeout, then `Stop-Process -Name llama-swap -Force` and `Wait-Process` (5 s), exits with OpenCode's code. Line 2 is the marker `# ai-coding-setup wrapper`; on both OSes a file without it is never overwritten (`WRAP_NOTICE`; on Linux also a symlink, except the npm link above). The real OpenCode is found by `oc_real` (any candidate whose resolved directory is not the resolved `~/.local/bin`; its own link is not followed, so a user's link there to a real binary elsewhere on PATH finds that binary) / `Get-OcReal` (full paths, case-insensitive, trailing separator trimmed).
 
 ### tests/check.sh
 
 **Purpose**: fast offline suite (needs node and `flock`; uses shellcheck, pwsh and llama-swap if on PATH).
-Covers: syntax, shellcheck, PowerShell AST parse, line counts < 600; catalog consistency; merger (all four modes, user entries byte-for-byte, a/b then c); question block; style removal (caveman uninstall gets `CLAUDE_CONFIG_DIR`); `--dry-run` picks REQ-01..05, 08, 09 and model memory; Strata fallback (REQ-06, fake `strata`; refused id recorded; Strata missing → same notice as setup.ps1, no "refuses"); llama.cpp install with stubbed `gh_assets`/`curl` (install once with marker, other GPU kind reinstalls into a clean folder, failed download keeps the old build and retries, missing `llama-server` reinstalls); merger CRLF+BOM, colon keys, own entry with a catalog id; wrapper (REQ-07 marker, fake curl/setsid/pkill); the same question/style/dry-run checks for setup.ps1 under pwsh.
-Not covered: real downloads, GPU detection, the download loop (Strata relaunch skip, "ready" line), the combined disk warning, ps1 `Resolve-Strata` and llama.cpp install, the Windows wrapper at runtime.
+Covers: syntax, shellcheck, PowerShell AST parse, line counts < 600; catalog consistency; merger (all four modes, user entries byte-for-byte, a/b then c); question block; style removal (caveman uninstall gets an empty `HOME` and `OPENCODE_CONFIG_DIR` only, via `env -i` and a fake `npx` on PATH); `--dry-run` picks REQ-01..05, 08, 09 and model memory; Strata fallback (REQ-06, fake `strata`; refused id recorded; Strata missing → same notice as setup.ps1, no "refuses"); llama.cpp install with stubbed `gh_assets`/`curl` (install once with marker, other GPU kind reinstalls into a clean folder, failed download keeps the old build and retries, missing `llama-server` reinstalls); merger CRLF+BOM, colon keys, own entry with a catalog id; the review fixes F1-F10 (old Ollama provider, `.invalid`, failed Strata pre-launch not saved, `oc_real` with a trailing-slash PATH, symlinked home and a link in `~/.local/bin` to a real binary, rc line order and no rewrite when ours is last, Strata pin and feed, npm link replaced, paths with `'` and `&`, the wrapper waits for llama-swap to go); wrapper (REQ-07 marker, fake curl/setsid/pkill); the same question/style/dry-run checks for setup.ps1 under pwsh (plus `Get-OcReal` and the caveman uninstall environment, restored after).
+Not covered: real downloads, GPU detection, the download loop beyond a failing Strata launch (Strata relaunch skip), the combined disk warning, ps1 `Resolve-Strata` and llama.cpp install, the Windows wrapper at runtime.
 
 ### tests/smoke.sh
 
@@ -201,7 +201,7 @@ sequenceDiagram
 
 - Idempotent reruns: remember picks (`choices.conf`/`choices.json`), a rerun only adds models, merge configs instead of overwriting, remove only style plugins this setup installed (`style.conf`/`style.txt`), skip llama-swap when present.
 - llama.cpp is reinstalled when `llama-server` is missing or `llama.cpp/variant.txt` (holds the asset regex `want`, e.g. `ubuntu-cuda-12\.[0-9]+-x64`) differs. The new build unpacks into `llama.cpp.new/` and replaces the old folder only after every archive is in; `variant.txt` is written last, so a failed download keeps the old build and the next run retries.
-- Ids saved by an earlier run (`LAST_MODELS` / `$lastIds`) need no free disk and are not relaunched through Strata (the check is the saved list, not Strata's data). A failed Strata pre-download warns, skips "ready" and is not retried by a rerun; the first OpenCode request downloads it.
+- Ids saved by an earlier run (`LAST_MODELS` / `$lastIds`) need no free disk and are not relaunched through Strata (the check is the saved list, not Strata's data). A failed Strata pre-launch warns, skips "ready" and is left out of the saved list (`FAILED` / `$failed`), so the next run launches it again; the first OpenCode request also tries. Side effect: with other earlier ids saved, a rerun's default picks (`KEEP`) leave it out.
 - With `--mode`, only earlier ids listed for that mode stay default picks (`KEEP`); the saved list keeps all of them.
 - `STRONG` (OpenCode default `local/<id>`, GSD `context_window`) = first catalog strong row among this run's picks plus `KEEP`, never an id Strata refused (`REFUSED` / `$Refused`).
 - Combined disk warning: summed `size_gb` of picks not saved by an earlier run vs free disk (warning only, no +3 margin).
@@ -209,22 +209,22 @@ sequenceDiagram
 - GitHub API failures die with "Could not reach the GitHub API for llama.cpp/llama-swap." `gh_assets`/`Get-GhAssets` scans the newest 10 releases unauthenticated.
 - No timeouts on model requests: 2147483647 ms (largest timer value).
 - Known limits are marked `# shortcut:` comments.
-- Pins: caveman `v5.1.0`, nvm `v0.40.3`, `@opencode/cli@2`, `bmad-method@7`, `@opengsd/gsd-core@1`, Node ≥ 22 (24 with GSD). llama.cpp and llama-swap take the newest release at install time (llama-swap is then kept; llama.cpp only changes with the variant).
+- Pins: caveman `v5.1.0`, Strata installer `v0.2.36` (`STRATA_REF` / `$StrataRef`, `releases/download/<tag>/install.sh|ps1`, with `STRATA_FEED` set to that release folder so the installer downloads the same release, not latest), nvm `v0.40.3`, `@opencode/cli@2`, `bmad-method@7`, `@opengsd/gsd-core@1`, Node ≥ 22 (24 with GSD). llama.cpp and llama-swap take the newest release at install time (llama-swap is then kept; llama.cpp only changes with the variant).
 - Shell helpers: `info ok warn die step`; `ask` reads `/dev/tty` and returns defaults with `--yes` or no TTY.
 
 ## Gotchas
 
-- setup.sh (598) and setup.ps1 (599) sit at the check's 600-line limit: compress before adding.
+- setup.sh (599) and setup.ps1 (599) sit at the check's 600-line limit: compress before adding.
 - Port 8090 is hardcoded in both scripts (twice each) and both wrapper templates; keep them in sync.
 - A broken `nvidia-smi` makes an NVIDIA machine CPU only (sh warns; ps1 sets `$SmiFailed` and skips NVIDIA registry cards).
 - A dry run still creates the data, config and bin dirs.
 - Every change to the installer logic must be made twice (sh and ps1) and usually in README too. `models.tsv`, `merge-config.js` are shared.
-- Tests cut source by marker text: keep `if [ -z "$STYLE" ]`, the "GSD runs parallel subagents" line, `style_on()` … `echo "$STYLE_WANT" >"$STYLE_STATE"`, the one-line catalog helpers from `row() ` to the closing `}` of `strata_fallback` (keep `strata_ok` one line), `LLAMA_SERVER="$LC_DIR/llama-server"` … the first column-0 `fi` (the test pins `variant.txt` values and the `curl -fL#` shape), `WRAP_NOTICE=""` … `fi`, the helper heredoc lines (smoke.sh), and in setup.ps1 `if (-not $Style)` and `$styleState = ` … `Write-Utf8NoBom $styleState`.
+- Tests cut source by marker text: keep `if [ -z "$STYLE" ]`, the "GSD runs parallel subagents" line, `style_on()` … `echo "$STYLE_WANT" >"$STYLE_STATE"`, the one-line catalog helpers from `row() ` to the closing `}` of `strata_fallback` (keep `strata_ok` one line), `LLAMA_SERVER="$LC_DIR/llama-server"` … the first column-0 `fi` (the test pins `variant.txt` values and the `curl -fL#` shape), `WRAP_NOTICE=""` … `fi`, `step "Downloading models` … the `>"$CHOICES"` line, `for rc in` … `done`, the one-line `oc_real()`, the helper heredoc lines (smoke.sh), and in setup.ps1 the one-line `function Get-OcReal`, `$StrataRef = '...'`, `if (-not $Style)` and `$styleState = ` … `Write-Utf8NoBom $styleState`.
 - Header of setup.sh is the `--help` text; `usage()` prints a fixed line range. setup.ps1 prints its first 21 lines.
 - The Linux wrapper's `pkill -x llama-swap` stops every llama-swap of the user, also one started by hand.
 - `~/.local/bin` must come before npm's bin dir on PATH, else `opencode` runs OpenCode without llama-swap.
 - Intel GPUs are not detected (CPU rows only).
-- `merge-config.js` rewrites `.bak` each call, so after several merges `.bak` is not the user's original (deferred in the plan).
+- `merge-config.js` rewrites `.bak` each call, so after several merges `.bak` is not the user's original; an unparseable original is kept in `.invalid`.
 - The fish conf file is overwritten on every run.
 - `setup.cmd` always `pause`s and does not propagate the exit code. Fish gets the PATH from `fish/conf.d/ai-coding-setup.fish`, bash/zsh from an existing rc file only.
 

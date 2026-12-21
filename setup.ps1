@@ -40,6 +40,7 @@ $ProgressPreference = 'SilentlyContinue'
 $ScriptVersion = '2.0.0'
 $Context7Url   = 'https://mcp.context7.com/mcp'
 $CavemanRef    = 'v5.1.0'   # shortcut: caveman pinned to a release tag, bump it to upgrade
+$StrataRef     = 'v0.2.36'  # shortcut: Strata pinned to a release tag, bump it to upgrade
 $SwapUrl       = 'http://127.0.0.1:8090'
 $RawUrl        = 'https://raw.githubusercontent.com/KPharcos/ai-coding-setup/main'
 $DataDir       = Join-Path $env:LOCALAPPDATA 'ai-coding-setup'
@@ -201,10 +202,9 @@ function Resolve-Strata([string[]]$Picks) {
     return ,$new
 }
 # The last run's picks are the defaults, so a rerun (also with -Yes) keeps them and downloads nothing new.
-$choicesFile = Join-Path $DataDir 'choices.json'
-$last = [pscustomobject]@{ style = ''; workflow = ''; models = '' }
+$choicesFile = Join-Path $DataDir 'choices.json'; $last = [pscustomobject]@{ style = ''; workflow = ''; models = '' }
 if (Test-Path -LiteralPath $choicesFile) { try { $last = Get-Content -LiteralPath $choicesFile -Raw | ConvertFrom-Json } catch {} }
-$lastIds = @("$($last.models)" -split '\s+' | Where-Object { $_ }); $Refused = @()
+$lastIds = @("$($last.models)" -split '\s+' | Where-Object { $_ }); $Refused = @(); $failed = @()
 Step 'Models for this machine'
 if ($Mode) { Info "Only $Mode models (-Mode $Mode)" }
 Info ('{0,-4} {1,-24} {2,-9} {3,-8} {4,6} {5,5}  {6}' -f '#', 'Model', 'Engine', 'Runs on', 'GB', 'Ctx', 'Fit')
@@ -324,8 +324,8 @@ function Invoke-MergeConfig([hashtable]$Vars) {
 
 # ================================================================ OpenCode ===
 Step 'OpenCode'
-# The real OpenCode: anything but our wrapper in .local\bin.
-function Get-OcReal { Get-Command opencode -All -CommandType Application -ErrorAction SilentlyContinue | Where-Object { (Split-Path $_.Source) -ne $BinDir } | Select-Object -First 1 -ExpandProperty Source }
+# The real OpenCode: anything but our wrapper in .local\bin (full paths, so a trailing \ or other spelling still matches).
+function Get-OcReal { Get-Command opencode -All -CommandType Application -ErrorAction SilentlyContinue | Where-Object { [IO.Path]::GetFullPath((Split-Path $_.Source)).TrimEnd('\', '/') -ne [IO.Path]::GetFullPath($BinDir).TrimEnd('\', '/') } | Select-Object -First 1 -ExpandProperty Source }
 function Test-OcV2 { $o = Get-OcReal; $o -and ((& $o --version 2>$null | Select-Object -First 1) -match '^(opencode )?v?2\.') }
 # V2 lives in @opencode/cli (opencode-ai is legacy V1); pinned to the major so a V3 cannot break the setup.
 # Runs, not just exists: npm 12+ skips install scripts by default (its postinstall fetches the binary),
@@ -385,8 +385,8 @@ $Strata = ''
 if (@($Picks | Where-Object { (Find-Row $_).engine -eq 'strata' }).Count) {
     Step 'Strata'
     if (-not (Have 'strata')) {
-        Info 'Installing Strata (official installer, no administrator rights)'
-        Run 'powershell' @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', 'irm https://github.com/Niko1221/Strata/releases/latest/download/install.ps1 | iex') | Out-Null; Update-SessionPath
+        Info 'Installing Strata (official installer, no administrator rights)'; $env:STRATA_FEED = "https://github.com/Niko1221/Strata/releases/download/$StrataRef"   # its download folder: else latest
+        Run 'powershell' @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', "irm $env:STRATA_FEED/install.ps1 | iex") | Out-Null; Remove-Item Env:STRATA_FEED -ErrorAction SilentlyContinue; Update-SessionPath
     }
     $Strata = (Get-Command strata -ErrorAction SilentlyContinue | Select-Object -First 1).Source
     if ($Strata) { Ok "Strata $(& $Strata --version 2>&1 | Select-Object -First 1)" } else { Warn 'Strata is missing; its models are replaced below.' }
@@ -408,13 +408,13 @@ foreach ($id in $Picks) {
     $r = Find-Row $id; $fm = $r.hf -split ':'
     Info "$id ($($r.size_gb) GB, $($r.engine))"
     if ($r.engine -eq 'strata') {
-        # Strata fetches its engine and model on the first launch: start it once now, then stop it (not on a rerun: that would restart a running engine).
+        # Strata fetches its engine and model on the first launch: start it once now, then stop it (not on a rerun: that would restart a running engine; a failed launch is not saved, so the next run tries again).
         if ($lastIds -contains $id) {} elseif ((Run $Strata @('launch', '--family', $fm[0], '--model', $fm[1], '--yes', '--no-tui')) -eq 0) { Run $Strata @('launch', '--stop') -Quiet | Out-Null }
-        else { Warn "Strata could not start $id; the first OpenCode request will try again."; continue }
+        else { Warn "Strata could not start $id; the first OpenCode request will try again."; $failed += $id; continue }
     } elseif ((Run (Join-Path $LcDir 'llama.exe') @('download', '-hf', $r.hf, '--no-mmproj')) -ne 0) { Die "Could not download $id ($($r.hf))." }
     Ok "$id ready"
 }
-$allModels = @(@($lastIds) + @($Picks) | Select-Object -Unique)
+$allModels = @(@($lastIds) + @($Picks | Where-Object { $failed -notcontains $_ }) | Select-Object -Unique)
 Write-Utf8NoBom $choicesFile ([ordered]@{ style = $Style; workflow = $Workflow; models = ($allModels -join ' ') } | ConvertTo-Json)
 
 # ==================================================== llama-swap + OpenCode ===
@@ -459,8 +459,7 @@ if ((Test-Path $OcWrapper) -and -not (Get-Content -LiteralPath $OcWrapper -Raw).
 # Remove style plugins an earlier run installed that are no longer picked.
 # Only what this setup installed (listed in style.txt); plugins you added yourself stay.
 # Claude Code entries from older versions are left alone: this setup no longer touches Claude Code.
-$styleState = Join-Path $DataDir 'style.txt'
-$styleWant = @()
+$styleState = Join-Path $DataDir 'style.txt'; $styleWant = @()
 foreach ($st in @('caveman', 'ponytail')) { if (@($st, 'both') -contains $Style) { $styleWant += "oc:$st" } }
 $styleOld = @()
 if (Test-Path -LiteralPath $styleState) { $styleOld = @((Get-Content -LiteralPath $styleState -Raw) -split '\s+' | Where-Object { $_ }) }
@@ -471,11 +470,12 @@ foreach ($e in $styleOld) {
         if ((Invoke-MergeConfig @{ MODE = 'oc-plugin'; REMOVE = '1'; CFG_FILE = $OcConfig; PLUGIN = '@dietrichgebert/ponytail' }) -ne 0) { Warn "Could not remove ponytail from $OcConfig." }
     } elseif ($e -eq 'oc:caveman') {
         Info "Removing $e (no longer picked)"
-        # caveman's uninstaller cannot be limited to one agent; an empty CLAUDE_CONFIG_DIR keeps it out of ~/.claude.
-        $env:npm_config_allow_git = 'root'; $env:CLAUDE_CONFIG_DIR = Join-Path $DataDir 'no-claude'
-        New-Item -ItemType Directory -Force -Path $env:CLAUDE_CONFIG_DIR | Out-Null
+        # caveman's uninstaller cannot be limited to one agent: each agent home it reads (v5.1.0) is an empty dir but ours (restored after).
+        $empty = Join-Path $DataDir 'no-claude'; New-Item -ItemType Directory -Force -Path $empty | Out-Null; $set = @{ OPENCODE_CONFIG_DIR = (Split-Path $OcConfig); npm_config_allow_git = 'root' }; $saved = @{}
+        foreach ($n in 'USERPROFILE', 'HOME', 'CLAUDE_CONFIG_DIR', 'XDG_CONFIG_HOME', 'APPDATA', 'LOCALAPPDATA', 'CODEX_HOME', 'COPILOT_HOME', 'GEMINI_CLI_HOME', 'HERMES_HOME', 'OPENCLAW_WORKSPACE', 'CAVEMAN_HOME') { $set[$n] = $empty }
+        foreach ($n in @($set.Keys)) { $saved[$n] = [Environment]::GetEnvironmentVariable($n); Set-Item "Env:$n" $set[$n] }
         $c = Run 'npx.cmd' @('-y', "github:JuliusBrussee/caveman#$CavemanRef", '--', '--uninstall', '--non-interactive') -Quiet
-        Remove-Item Env:npm_config_allow_git, Env:CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue
+        foreach ($n in @($saved.Keys)) { if ($saved[$n]) { Set-Item "Env:$n" $saved[$n] } else { Remove-Item "Env:$n" -ErrorAction SilentlyContinue } }
         if ($c -ne 0) { Warn 'Could not remove caveman. Run: npx -y github:JuliusBrussee/caveman -- --uninstall' }
     }
 }

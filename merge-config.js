@@ -11,7 +11,11 @@ function load(f) {
   if (raw === null) return {};
   try { return JSON.parse(raw); } catch (_) {}
   try { return JSON.parse(raw.replace(/^\s*\/\/.*$/gm, '').replace(/,(\s*[}\]])/g, '$1')); }
-  catch (_) { console.error('WARN: could not parse ' + f + ' - starting fresh, old file kept as .bak'); return {}; }
+  catch (_) {
+    fs.copyFileSync(f, f + '.invalid');  // .bak is rewritten by every later merge; this copy keeps the original
+    console.error('WARN: could not parse ' + f + ' - starting fresh, old file kept as ' + f + '.invalid');
+    return {};
+  }
 }
 function save(f, o) { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, typeof o === 'string' ? o : JSON.stringify(o, null, 2) + '\n'); }
 const models = JSON.parse(e.MODELS || '[]');
@@ -22,6 +26,9 @@ if (e.MODE === 'opencode') {
   const c = load(e.CFG_FILE);
   c.$schema = c.$schema || 'https://opencode.ai/config.json';
   c.provider = c.provider || {};
+  // The Ollama provider older versions of this setup wrote (only local-coder) has no server any more.
+  const ol = c.provider.ollama;
+  if (ol && ol.models && Object.keys(ol.models).join() === 'local-coder') delete c.provider.ollama;
   const p = c.provider.local = c.provider.local || {};
   p.npm = '@ai-sdk/openai-compatible';
   p.name = p.name || 'Local models (llama-swap)';

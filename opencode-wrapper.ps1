@@ -16,5 +16,6 @@ $others = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -Error
 if ($others.Count -eq 0) {
     try { Invoke-WebRequest "$url/api/models/unload" -Method Post -UseBasicParsing -TimeoutSec 90 | Out-Null } catch {}
     Stop-Process -Name llama-swap -Force -ErrorAction SilentlyContinue
+    Wait-Process -Name llama-swap -Timeout 5 -ErrorAction SilentlyContinue   # gone before a new session checks /health
 }
 exit $code

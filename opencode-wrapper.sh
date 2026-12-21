@@ -24,6 +24,8 @@ cleanup() {
   flock -n -x 9 || return 0   # another opencode session still open
   curl -sf -o /dev/null -X POST --max-time 90 "$URL/api/models/unload" || true   # runs each model's stop (Strata's cmdStop)
   pkill -x llama-swap 2>/dev/null || true
+  # Wait until it is gone (max 5 s): a session started meanwhile then finds no /health and starts a fresh one.
+  for _ in $(seq 50); do curl -sf -o /dev/null --max-time 1 "$URL/health" || break; sleep 0.1; done
 }
 trap cleanup EXIT
 trap 'exit 129' HUP
