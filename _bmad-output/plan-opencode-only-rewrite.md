@@ -23,6 +23,20 @@ deferred:
     location: >-
       merge-config.js:4-15
     severity: medium
+  - summary: >-
+      Strata's --plan check reports most fit problems as warnings and exits 0, so the refused-Strata fallback (REQ-06) rarely fires on weak hardware (unverified).
+    evidence: |-
+      Strata 0.1.85 strata_control/cmd.py fails only on notes with level "error"; settings.py says a choice that does not fit is a warning. The catalog's min_vram/min_ram gate applies first; no machine was found where a row passes the gate and then cannot run. A fix means judging `--plan --output json` warnings.
+    location: >-
+      setup.sh strata_ok, setup.ps1 Test-Strata
+    severity: medium
+  - summary: >-
+      On Windows the opencode.cmd wrapper may be shadowed when npm's global folder is on the Machine PATH, for example with nvm-windows (unverified).
+    evidence: |-
+      Add-UserPath only reorders the user PATH, and Windows puts the Machine PATH before it. Not reproduced: no Windows machine.
+    location: >-
+      setup.ps1 Add-UserPath
+    severity: medium
 ---
 
 <intent-contract>
@@ -129,9 +143,11 @@ deferred:
 - The Windows wrapper counts other powershell processes running `opencode-wrapper.ps1` to find the last session.
 - The caveman uninstaller cannot be limited to one agent; it runs with an empty `CLAUDE_CONFIG_DIR` so `~/.claude` is never touched.
 - Intel GPUs are not detected (CPU rows only); only NVIDIA (nvidia-smi / registry) and AMD (sysfs / registry).
-- Catalog order deviates from "hybrid rows first": the two hybrid 4/16 rows (`qwen3-coder-30b-iq3`, `qwen3.5-4b-iq4`) sit after the gpu 16 rows, so 12-24 GB GPUs with 16 GB RAM get their gpu-band models; all other hybrid rows stay first.
+- Catalog order deviates from "hybrid rows first": the two hybrid 4/16 rows (`qwen3-coder-30b-iq3`, `qwen3.5-4b-iq4`) sit after the gpu 11 rows, so 12-24 GB GPUs with 16 GB RAM get their gpu-band models; all other hybrid rows stay first.
 
 ## Plan Change Log
+
+- 2026-12-21, follow-up review: the Design Note said the installer owns every `models.tsv` id, which contradicts the intent ("keep every entry the installer did not write") and overwrote a hand-written `qwen4-35b-a3b-compact` entry. Note amended to marker-based ownership. Patched in place; the code was not reverted and re-derived, because the fix is a marker line.
 
 ## Review Triage Log
 
@@ -147,6 +163,27 @@ deferred:
   - `[low]` `[patch]` setup.ps1 ignored the OpenCode merge result and always printed "Configured" — fixed: exit code checked, Die on failure like the llama-swap merge.
   - `[low]` `[reject]` Windows wrapper does not clean up when the console window is closed — harm is bounded (llama-swap globalTTL unloads the idle model after 30 min, the next wrapper reuses the running llama-swap) and a fix needs console-close handling that cannot be verified without Windows; not worth the added complexity.
   - `[low]` `[patch]` fish users never get ~/.local/bin first, so `opencode` bypasses the wrapper — fixed: setup.sh writes `fish/conf.d/ai-coding-setup.fish` with `fish_add_path -mP` when fish is installed. (The "only existing rc files" half is pre-existing baseline behavior.)
+
+### 2026-12-21 — Review pass (follow-up)
+- verdicts: 17 findings — high 1, medium 9, low 5, false 0, maybe-false 2
+- findings:
+  - `[high]` `[patch]` A llama-swap entry the user wrote under a catalog id was overwritten — installer blocks carry a marker line, only those are replaced; an unmarked same id is kept with a warning. Plan flaw in a Design Note, see Plan Change Log. check.sh case.
+  - `[medium]` `[patch]` `--mode` ignored on a rerun (last picks not filtered) — last picks filtered to ids listed for the mode; checks in both ports.
+  - `[medium]` `[patch]` A Strata-refused id could stay the default through the kept picks (introduced by the previous pass) — refused ids recorded and excluded from the default; only the recording is tested.
+  - `[maybe-false]` `[defer]` Strata `--plan` does not refuse weak hardware — exit 0 on warnings confirmed in Strata 0.1.85; harm unverified (unverified).
+  - `[medium]` `[patch]` Strata `size_gb` far too small (compact 18, on disk 34.5 GB measured) — 34.5 / 44.1 / 47.3; balanced and ultra computed from Strata's pinned sizes, not measured.
+  - `[low]` `[patch]` The disk rule also applied to already downloaded models, so a rerun on a full disk died — last run's ids need no free disk; checks.
+  - `[low]` `[patch]` Picks that each fit can exceed the disk together — warning once picks are final; no test.
+  - `[medium]` `[patch]` 12 GB GPU + 16 GB RAM got the hybrid 30B (the previous pass claimed 12-24 GB fixed) — hybrid 4/16 rows moved after the gpu 11 rows; checks.
+  - `[medium]` `[patch]` llama.cpp never replaced after a CPU fallback or a partial download — `variant.txt` marker; downloads into `llama.cpp.new` and swaps only on success; a missing binary reinstalls; checks (setup.sh), ps1 run once by hand with stubs.
+  - `[medium]` `[patch]` A user key with a colon (`"gpt-oss-20b:high":`) was read as `gpt-oss-20b` and dropped — whole key read; check.
+  - `[medium]` `[patch]` CRLF line endings and BOM rewritten in the llama-swap config — both kept; check.
+  - `[medium]` `[patch]` Windows: the generated wrapper had no BOM, so a non-ASCII user name broke it under PS 5.1 — written with BOM; no test.
+  - `[maybe-false]` `[defer]` Windows wrapper shadowed by an npm folder on the Machine PATH — not reproduced (unverified).
+  - `[low]` `[patch]` "Kept your own opencode" was wrong for an npm-installed OpenCode — notice reworded.
+  - `[medium]` `[patch]` Under `curl | bash` a `merge-config.js` in the current folder would run — the script folder is used only when the script is a real file.
+  - `[low]` `[patch]` Every rerun launched and stopped Strata, killing a running engine — skipped for installed ids; no test.
+  - `[low]` `[patch]` docs/CODEBASE_MAP.md said fish is not updated — fixed, fish file listed.
 
 ## Design Notes
 
@@ -190,7 +227,7 @@ llama.cpp `args`:
 - llama.cpp: `cmd: <llama-server> -hf <repo:quant> --alias <id> <args> -c <ctx> --host 127.0.0.1 --port ${PORT}`.
 - Strata: `cmd: sh -c "strata launch --family F --model M --yes --no-tui && exec sleep infinity"`, `cmdStop: strata launch --stop`, `proxy: http://127.0.0.1:8080`.
 - Top level: `globalTTL: 1800`, `healthCheckTimeout: 600`.
-- The installer owns only the ids from `models.tsv`. It rewrites only those keys.
+- The installer owns only the blocks it wrote (marker comment line) whose id is in `models.tsv`, and rewrites only those. An entry without the marker under a catalog id is the user's: kept, with a warning.
 
 **OpenCode.** One provider, `local`, with `baseURL http://127.0.0.1:8090/v1` and one model entry per installed id (`limit.context` = `ctx`). Check the OpenCode v2 provider schema through Context7 before writing it. The user's live file uses the V2 `providers` shape, and the existing merge writes `provider`; both must keep working.
 
@@ -210,20 +247,19 @@ llama.cpp `args`:
 
 Status: built
 
-**Summary:** setup.sh/setup.ps1 rewritten as an OpenCode-only installer: llama.cpp (CUDA/Vulkan/CPU release builds), llama-swap with an `opencode` wrapper that starts models on demand and stops them after 30 idle minutes or with the last session, Strata where it fits (its `--plan` check decides, llama.cpp fallback), models picked from one shared `models.tsv` hardware map (gpu / cpu / hybrid bands, 4-64 GB), several models per run or across reruns. Kept: caveman/ponytail, bmad-init/gsd-init (OpenCode target), Context7, Cartographer, review-report. Removed: Ollama, Claude Code, colibri, benchmark and switch loop, memory formulas.
+**Summary:** Follow-up review of the OpenCode-only installer: 15 defects fixed. Main ones: the user's own llama-swap entries are no longer overwritten; Strata disk sizes corrected; reruns respect `--mode`, need no disk for installed models and leave a running Strata alone; llama.cpp is reinstalled when the build variant changes, without losing the old build on a failed download; `curl | bash` no longer picks up files from the current folder.
 
 **Files changed:**
-- `setup.sh`, `setup.ps1` -- rewritten (595 / 596 lines).
-- `models.tsv` -- new shared model and engine map.
-- `merge-config.js` -- moved out of the scripts; modes opencode, oc-plugin, json-defaults, llama-swap.
-- `opencode-wrapper.sh`, `opencode-wrapper.ps1` -- new wrapper templates with the marker line.
-- `tests/check.sh`, `tests/smoke.sh`, `.github/workflows/check.yml`, `.github/workflows/smoke.yml` -- cover the I/O matrix and the new flow.
-- `README.md`, `CLAUDE.md`, `docs/CODEBASE_MAP.md` -- describe the new flow.
+- `setup.sh`, `setup.ps1` -- the fixes above (598 / 599 lines).
+- `merge-config.js` -- marker-based entry ownership, whole keys, BOM and CRLF kept.
+- `models.tsv` -- Strata sizes, two rows moved.
+- `tests/check.sh` -- new cases for the fixes.
+- `README.md`, `docs/CODEBASE_MAP.md` -- llama.cpp reinstall rule, entry ownership, disk rule, fish.
 
-**Review:** 9 findings; 7 patched (medium 4, low 3), 1 deferred (pre-existing `.bak` overwrite in merge-config.js), 1 rejected (Windows wrapper on console close: bounded by the 30 min TTL, fix not verifiable without Windows).
+**Review:** 17 findings; 15 patched (high 1, medium 9, low 5), 2 deferred as unverified (Strata `--plan` warnings; Windows Machine PATH), 0 rejected.
 
-**Follow-up review recommended:** true -- 4 medium entries were patched. Unverified risk: the rerun-default, npm-prefix, Windows nvidia-smi, Windows merge check and fish PATH fixes live in install steps no dry run reaches, so no test executes them.
+**Follow-up review recommended:** true -- this pass patched a high (entry ownership). Unverified risk: the combined disk warning, the Strata relaunch skip, leaving refused ids out of the default and the Windows wrapper BOM have no test.
 
-**Verification:** `bash tests/check.sh` -- all passed (with shellcheck and pwsh), including REQ-01..09 and the new review cases; `bash tests/smoke.sh` -- all 5 passed; line counts 595 / 596 (< 600). The user's machine was not touched (llama-swap config, opencode.json and the opencode wrapper keep their 2026-12-20 timestamps).
+**Verification:** `bash tests/check.sh` -- all passed (with shellcheck and pwsh); `bash tests/smoke.sh` -- all 5 passed; line counts 598 / 599 (< 600); the setup.ps1 llama.cpp block run once by hand with stubs. The setup was not run for real on the user's machine.
 
-**Residual risks:** never run under Windows PowerShell 5.1 or on real Windows; no real `strata launch` or GPU build exercised; Intel GPUs fall back to CPU rows; llama.cpp is unpinned (newest release); the Linux wrapper's `pkill -x llama-swap` also stops a hand-started llama-swap; catalog bands and pairings are research-based starting points, not measured per band.
+**Residual risks:** never run under Windows PowerShell 5.1 or on real Windows; no real `strata launch` or GPU build exercised; both scripts are at the 600-line limit; entries written by commit 18141ee carry no marker, so a rerun keeps them as the user's; the disk rule compares GB sizes with GiB of free space, so it is a few GB cautious for Strata; Intel GPUs fall back to CPU rows; llama.cpp is unpinned.

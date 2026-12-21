@@ -174,9 +174,9 @@ Info "Disk: $DiskGB GB free on ${drive}: for models"
 # models.tsv: one row per (model, hardware band); the order is the priority.
 $Rows = @(Import-Csv -LiteralPath (Join-Path $SrcDir 'models.tsv') -Delimiter "`t")
 function Find-Row([string]$Id) { $Rows | Where-Object { $_.id -eq $Id } | Select-Object -First 1 }
-# gpu and hybrid rows need a usable GPU; -Mode offers one kind only
+# gpu and hybrid rows need a usable GPU; -Mode offers one kind only. A model an earlier run downloaded needs no free disk.
 function Test-ModeOk($m) { if ($Mode) { return $m -eq $Mode } return ($m -eq 'cpu' -or $GpuKind -ne 'cpu') }
-function Get-Fit($r) { if ($VramGB -lt [double]$r.min_vram -or $RamGB -lt [double]$r.min_ram) { 'no' } elseif ($DiskGB -ge [double]$r.size_gb + 3) { 'ok' } else { 'disk' } }
+function Get-Fit($r) { if ($VramGB -lt [double]$r.min_vram -or $RamGB -lt [double]$r.min_ram) { 'no' } elseif ($lastIds -contains $r.id -or $DiskGB -ge [double]$r.size_gb + 3) { 'ok' } else { 'disk' } }
 function Get-RunsOn($r) { if ($r.engine -eq 'strata') { 'GPU+RAM' } elseif ($r.args -like '*-ngl 999*') { 'GPU' } elseif ($r.args -like '*-ngl 0*') { 'CPU' } else { 'GPU+RAM' } }
 function Test-Strata($r) {
     if (-not $script:Strata) { Warn "Strata is missing: $($r.id) cannot run."; return $false }
@@ -184,13 +184,13 @@ function Test-Strata($r) {
     if ($LASTEXITCODE -eq 0) { return $true }
     Warn "Strata refuses $($r.id):"; $out | Select-Object -Last 5 | ForEach-Object { Info "  $_" }; return $false
 }
-# A Strata pick that Strata's own --plan check refuses is replaced by the next fitting strong row.
+# A Strata pick that Strata's own --plan check refuses is replaced by the next fitting strong row (and never becomes the default).
 function Resolve-Strata([string[]]$Picks) {
     $new = @()
     foreach ($id in $Picks) {
         $r = Find-Row $id
         if ($r.engine -ne 'strata' -or (Test-Strata $r)) { $new += $id; continue }
-        $after = $false
+        $script:Refused += $id; $after = $false
         foreach ($c in $Rows) {
             if ($c.id -eq $id) { $after = $true; continue }
             if (-not $after -or $c.role -ne 'strong' -or -not (Test-ModeOk $c.mode) -or (Get-Fit $c) -ne 'ok' -or $Picks -contains $c.id -or $new -contains $c.id) { continue }
@@ -204,6 +204,7 @@ function Resolve-Strata([string[]]$Picks) {
 $choicesFile = Join-Path $DataDir 'choices.json'
 $last = [pscustomobject]@{ style = ''; workflow = ''; models = '' }
 if (Test-Path -LiteralPath $choicesFile) { try { $last = Get-Content -LiteralPath $choicesFile -Raw | ConvertFrom-Json } catch {} }
+$lastIds = @("$($last.models)" -split '\s+' | Where-Object { $_ }); $Refused = @()
 Step 'Models for this machine'
 if ($Mode) { Info "Only $Mode models (-Mode $Mode)" }
 Info ('{0,-4} {1,-24} {2,-9} {3,-8} {4,6} {5,5}  {6}' -f '#', 'Model', 'Engine', 'Runs on', 'GB', 'Ctx', 'Fit')
@@ -235,8 +236,8 @@ Write-Host ''
 Write-Host "    Recommended: $RecStrong$(if ($RecFast) { " + $RecFast" })" -ForegroundColor White
 if ($RamGB -lt 7 -and $VramGB -lt 5.5) { Warn 'Under 8 GB of memory only tiny models run: agent work is limited (small, single-file tasks).' }
 $Weak = [int](Find-Row $RecStrong).ctx -lt 65536
-$DefPicks = @($RecStrong); if ($RecFast) { $DefPicks += $RecFast }
-$keep = @("$($last.models)" -split '\s+' | Where-Object { $_ -and (Find-Row $_) })
+$DefPicks = @($RecStrong); if ($RecFast) { $DefPicks += $RecFast }  # earlier models win below; with -Mode only those listed for it
+$keep = @($lastIds | Where-Object { (Find-Row $_) -and (-not $Mode -or $Ids.Contains($_)) })
 if ($keep.Count) { $DefPicks = $keep; Info "Last time: $($keep -join ' ') (Enter keeps them, nothing new to download)" }
 $Picks = @()
 foreach ($id in @($Model | ForEach-Object { $_ -split ',' } | Where-Object { $_ })) {
@@ -348,24 +349,24 @@ function Get-GhAssets([string]$Repo, [string]$Pattern) {
 }
 function Expand-Url([string]$Url, [string]$Dest) {
     $zip = Join-Path $env:TEMP ([IO.Path]::GetFileName($Url)); Info "Downloading $([IO.Path]::GetFileName($Url))"
-    Invoke-WebRequest $Url -UseBasicParsing -OutFile $zip; Expand-Archive -LiteralPath $zip -DestinationPath $Dest -Force; Remove-Item $zip -ErrorAction SilentlyContinue
+    Invoke-WebRequest $Url -UseBasicParsing -OutFile $zip; Expand-Archive -LiteralPath $zip -DestinationPath $Dest -Force -ErrorAction Stop; Remove-Item $zip -ErrorAction SilentlyContinue
 }
 Step 'llama.cpp'
-$LlamaServer = Join-Path $LcDir 'llama-server.exe'
-if (-not (Test-Path $LlamaServer)) {
-    # CUDA 13 builds need driver 580+; older drivers get the CUDA 12 build. The cudart zip brings the CUDA runtime.
-    switch ($GpuKind) {
-        'nvidia' {
-            $cuda = '12'; $drv = "$(& nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>$null | Select-Object -First 1)"
-            if ([int](($drv -split '\.')[0] -replace '\D', '0') -ge 580) { $cuda = '13' }
-            $want = "win-cuda-$cuda\.\d+-x64"
-        }
-        'amd' { $want = 'win-vulkan-x64' }
-        default { $want = 'win-cpu-x64' }
-    }
+$LlamaServer = Join-Path $LcDir 'llama-server.exe'; $LcMark = Join-Path $LcDir 'variant.txt'
+# CUDA 13 builds need driver 580+; older drivers get the CUDA 12 build. The cudart zip brings the CUDA runtime.
+switch ($GpuKind) {
+    'nvidia' { $drv = "$(& nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>$null | Select-Object -First 1)"
+        $cuda = '12'; if ([int](($drv -split '\.')[0] -replace '\D', '0') -ge 580) { $cuda = '13' }; $want = "win-cuda-$cuda\.\d+-x64" }
+    'amd' { $want = 'win-vulkan-x64' }
+    default { $want = 'win-cpu-x64' }
+}
+# The marker is written after every archive is in: a changed GPU/driver or a missing binary installs again.
+if (-not (Test-Path $LlamaServer) -or "$(Get-Content -LiteralPath $LcMark -ErrorAction SilentlyContinue)" -ne $want) {
     try { $urls = Get-GhAssets 'ggml-org/llama.cpp' "^(cudart-)?llama-(b\d+-)?bin-$want\.zip$" } catch { $urls = @() }
     if (-not $urls.Count) { Die "No llama.cpp release matches $want." }
-    try { foreach ($u in $urls) { Expand-Url $u $LcDir } } catch { Die "llama.cpp download failed: $_" }
+    Remove-Item -LiteralPath "$LcDir.new" -Recurse -Force -ErrorAction SilentlyContinue   # unpacked beside the old build: a failed download keeps it
+    try { foreach ($u in $urls) { Expand-Url $u "$LcDir.new" } } catch { Die "llama.cpp download failed: $_" }
+    try { if (Test-Path $LcDir) { Remove-Item -LiteralPath $LcDir -Recurse -Force -ErrorAction Stop }; Move-Item -LiteralPath "$LcDir.new" $LcDir -ErrorAction Stop; Set-Content -LiteralPath $LcMark -Value $want } catch { Die "Could not replace $LcDir (close OpenCode and run again): $_" }
 }
 Ok "llama.cpp in $LcDir"
 Step 'llama-swap'
@@ -394,9 +395,11 @@ if (@($Picks | Where-Object { (Find-Row $_).engine -eq 'strata' }).Count) {
 }
 if (-not $Picks.Count) { Die 'No model left to install.' }
 # OpenCode's default: among all installed models (this run's and earlier ones), the first in the catalog's strong rows.
-$Strong = ($Rows | Where-Object { $_.role -eq 'strong' -and (@($Picks) + @($keep)) -contains $_.id } | Select-Object -First 1).id
+$Strong = ($Rows | Where-Object { $_.role -eq 'strong' -and (@($Picks) + @($keep)) -contains $_.id -and $Refused -notcontains $_.id } | Select-Object -First 1).id
 if (-not $Strong) { $Strong = $Picks[0] }
 $StrongCtx = [int](Find-Row $Strong).ctx
+$needGB = 0; foreach ($id in $Picks) { if ($lastIds -notcontains $id) { $needGB += [double](Find-Row $id).size_gb } }
+if ($needGB -gt $DiskGB) { Warn "The new models need $needGB GB together, only $DiskGB GB is free: a download may fail." }
 
 # ================================================================== models ===
 # Downloaded now, so the first OpenCode request only loads the model.
@@ -405,13 +408,13 @@ foreach ($id in $Picks) {
     $r = Find-Row $id; $fm = $r.hf -split ':'
     Info "$id ($($r.size_gb) GB, $($r.engine))"
     if ($r.engine -eq 'strata') {
-        # Strata fetches its engine and model on the first launch: start it once now, then stop it.
-        if ((Run $Strata @('launch', '--family', $fm[0], '--model', $fm[1], '--yes', '--no-tui')) -eq 0) { Run $Strata @('launch', '--stop') -Quiet | Out-Null }
+        # Strata fetches its engine and model on the first launch: start it once now, then stop it (not on a rerun: that would restart a running engine).
+        if ($lastIds -contains $id) {} elseif ((Run $Strata @('launch', '--family', $fm[0], '--model', $fm[1], '--yes', '--no-tui')) -eq 0) { Run $Strata @('launch', '--stop') -Quiet | Out-Null }
         else { Warn "Strata could not start $id; the first OpenCode request will try again." }
     } elseif ((Run (Join-Path $LcDir 'llama.exe') @('download', '-hf', $r.hf, '--no-mmproj')) -ne 0) { Die "Could not download $id ($($r.hf))." }
     Ok "$id ready"
 }
-$allModels = @(@($keep) + @($Picks) | Select-Object -Unique)
+$allModels = @(@($lastIds) + @($Picks) | Select-Object -Unique)
 Write-Utf8NoBom $choicesFile ([ordered]@{ style = $Style; workflow = $Workflow; models = ($allModels -join ' ') } | ConvertTo-Json)
 
 # ==================================================== llama-swap + OpenCode ===
@@ -442,12 +445,12 @@ Ok "Configured $OcConfig (provider 'local', default local/$Strong, Context7, all
 # Never over a file without our marker line (your own wrapper or script).
 $WrapNotice = ''
 if ((Test-Path $OcWrapper) -and -not (Get-Content -LiteralPath $OcWrapper -Raw).Contains($WrapMark)) {
-    $WrapNotice = "Kept your own $OcWrapper. To use the setup's wrapper (starts and stops the local models), move it away and rerun the setup. Or start llama-swap yourself: $LlamaSwap -config `"$LsConfig`" -listen 127.0.0.1:8090"
+    $WrapNotice = "Kept ${OcWrapper}: this setup did not write it (your own script, or an OpenCode that npm installed there). To use the setup's wrapper (starts and stops the local models), move it away and rerun the setup. Or start llama-swap yourself: $LlamaSwap -config `"$LsConfig`" -listen 127.0.0.1:8090"
     Warn $WrapNotice
 } else {
     $t = (Get-Content -LiteralPath (Join-Path $SrcDir 'opencode-wrapper.ps1') -Raw).Replace('@OPENCODE@', $OcReal.Replace("'", "''"))
     $t = $t.Replace('@LLAMA_SWAP@', $LlamaSwap.Replace("'", "''")).Replace('@CONFIG@', $LsConfig.Replace("'", "''"))
-    Write-Utf8NoBom (Join-Path $DataDir 'opencode-wrapper.ps1') $t
+    [IO.File]::WriteAllText((Join-Path $DataDir 'opencode-wrapper.ps1'), $t, (New-Object Text.UTF8Encoding $true))  # BOM: PS 5.1 reads a .ps1 without one as ANSI (non-ASCII paths)
     Write-Utf8NoBom $OcWrapper ("@echo off`r`nrem $WrapMark`r`npowershell -NoProfile -ExecutionPolicy Bypass -File `"%LOCALAPPDATA%\ai-coding-setup\opencode-wrapper.ps1`" %*`r`n")
     Ok "Wrapper created: $OcWrapper (starts llama-swap on $SwapUrl, stops it with the last session)"
 }
@@ -574,7 +577,7 @@ Verify "OpenCode config ($OcConfig)" {
     $c = Get-Content -LiteralPath $OcConfig -Raw | ConvertFrom-Json
     ($null -eq $c.permissions) -and ($c.permission -is [pscustomobject]) -and ($c.model -eq "local/$Strong")
 }
-foreach ($id in $Picks) { Verify "llama-swap entry $id" { (Get-Content -LiteralPath $LsConfig -Raw).Contains("`"$id`":") } }
+foreach ($id in $Picks) { Verify "llama-swap entry $id" { (Get-Content -LiteralPath $LsConfig -Raw) -match "(?m)^\s*[`"']?$([regex]::Escape($id))[`"']?:" } }
 if ($WithExtras) { Verify 'uv (Cartographer)' { Have 'uv' } }
 foreach ($c in $InitCmds) { Verify "$c helper" { Test-Path (Join-Path $BinDir "$c.cmd") } }
 if ($UseCaveman)  { Verify 'caveman (OpenCode plugin)' { Test-OcConfig 'caveman' } }

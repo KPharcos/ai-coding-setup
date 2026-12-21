@@ -4,10 +4,10 @@ const fs = require('fs'), path = require('path'), e = process.env;
 function read(f) {
   if (!fs.existsSync(f)) return null;
   fs.copyFileSync(f, f + '.bak');
-  return fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, '');  // Windows editors add a BOM
+  return fs.readFileSync(f, 'utf8');
 }
 function load(f) {
-  const raw = read(f);
+  const raw = (read(f) || '').replace(/^\uFEFF/, '') || null;  // Windows editors add a BOM
   if (raw === null) return {};
   try { return JSON.parse(raw); } catch (_) {}
   try { return JSON.parse(raw.replace(/^\s*\/\/.*$/gm, '').replace(/,(\s*[}\]])/g, '$1')); }
@@ -89,13 +89,16 @@ if (e.MODE === 'opencode') {
   Object.assign(c, JSON.parse(e.OVERRIDE || '{}'));
   save(e.CFG_FILE, c);
 } else if (e.MODE === 'llama-swap') {
-  // Text edit, not a YAML round trip: every line we do not own stays byte-for-byte. We own only the model
-  // blocks named in MODELS ({id, name, cmd, cmdStop?, proxy?}) and add the two top-level keys only when missing.
+  // Text edit, not a YAML round trip: every line we do not own stays byte-for-byte (BOM and line endings too).
+  // We own only the model blocks we wrote (marked by the MARK line) whose id is in MODELS ({id, name, cmd,
+  // cmdStop?, proxy?}), and add the two top-level keys only when missing.
   // shortcut: model blocks are found by indentation (the layout llama-swap's docs use); flow-style YAML is not handled.
+  const MARK = '# ai-coding-setup: this entry is rewritten on every run';
   const raw = read(e.CFG_FILE);
+  const bom = raw && raw[0] === '\uFEFF' ? '\uFEFF' : '', eol = raw && raw.includes('\r\n') ? '\r\n' : '\n';
   let lines = raw === null
     ? ['# On-demand local models for OpenCode, written by ai-coding-setup. The opencode wrapper starts and stops llama-swap.', 'models:']
-    : raw.replace(/\r?\n$/, '').split(/\r?\n/);
+    : raw.slice(bom.length).replace(/\r?\n$/, '').split(/\r?\n/);
   const top = k => lines.findIndex(l => l.startsWith(k + ':'));
   if (top('models') < 0) lines.push('models:');
   if (top('globalTTL') < 0) lines.splice(top('models'), 0, 'globalTTL: 1800   # unload an idle model after 30 min');
@@ -107,23 +110,27 @@ if (e.MODE === 'opencode') {
   const indentOf = l => l.length - l.trimStart().length;
   const first = section.find(l => l.trim() && !l.trim().startsWith('#'));
   const ki = first ? indentOf(first) : 2;
-  const ours = new Set(models.map(m => m.id));
-  const kept = []; let skip = false;
-  for (const l of section) {
-    const body = l.trim() && !l.trim().startsWith('#');
-    if (body && indentOf(l) === ki) skip = ours.has(l.trim().replace(/:.*$/, '').replace(/^["']|["']$/g, ''));
-    else if (skip && (!l.trim() || indentOf(l) > ki)) continue;
-    else if (indentOf(l) <= ki) skip = false;  // a comment at key level ends our block
-    if (!skip) kept.push(l);
+  // The whole key: quoted up to the closing quote, else up to ": " or a trailing ":" ("gpt-oss-20b:high":).
+  const keyOf = t => { let m = /^(["'])(.*?)\1\s*:/.exec(t); if (m) return m[2]; m = /^(.*?):(\s|$)/.exec(t); return m ? m[1] : t; };
+  const isKey = l => l.trim() && !l.trim().startsWith('#') && indentOf(l) === ki;
+  const ids = new Set(models.map(m => m.id)), userIds = new Set(), kept = [];
+  for (let i = 0; i < section.length;) {
+    let j = i + 1;
+    if (isKey(section[i])) while (j < section.length && (!section[j].trim() || indentOf(section[j]) > ki)) j++;  // a comment at key level ends a block
+    const id = isKey(section[i]) ? keyOf(section[i].trim()) : null;
+    if (id !== null && ids.has(id) && section.slice(i, j).some(l => l.trim() === MARK)) { i = j; continue; }
+    if (id !== null && ids.has(id)) userIds.add(id);
+    kept.push(...section.slice(i, j)); i = j;
   }
   while (kept.length && !kept[kept.length - 1].trim()) kept.pop();
   const pad = ' '.repeat(ki), block = (k, v) => [`${pad}  ${k}: |`, ...v.split('\n').map(x => `${pad}    ${x}`)];
   for (const m of models) {
+    if (userIds.has(m.id)) { console.error(`WARN: kept your own llama-swap entry "${m.id}" in ${e.CFG_FILE}; it serves local/${m.id}.`); continue; }
     if (kept.length) kept.push('');
-    kept.push(`${pad}${JSON.stringify(m.id)}:`, `${pad}  name: ${JSON.stringify(m.name)}`, ...block('cmd', m.cmd));
+    kept.push(`${pad}${JSON.stringify(m.id)}:`, `${pad}  ${MARK}`, `${pad}  name: ${JSON.stringify(m.name)}`, ...block('cmd', m.cmd));
     if (m.cmdStop) kept.push(...block('cmdStop', m.cmdStop));
     if (m.proxy) kept.push(`${pad}  proxy: ${m.proxy}`, `${pad}  unloadTimeout: 60`);
   }
   lines = [...lines.slice(0, start), ...kept, ...(end < lines.length ? [''] : []), ...lines.slice(end)];
-  save(e.CFG_FILE, lines.join('\n') + '\n');
+  save(e.CFG_FILE, bom + lines.join(eol) + eol);
 }

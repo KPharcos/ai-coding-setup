@@ -97,7 +97,7 @@ tests/smoke.sh        Slow network check with real npm packages (bmad/gsd helper
 - `~/.local/bin/`: `opencode` (wrapper, only if missing or ours), `llama-swap`, `bmad-init`, `gsd-init`
 - `~/.config/llama-swap/config.yaml`, `~/.config/opencode/opencode.json`, `~/.config/opencode/skills/`, `~/.gsd/defaults.json` (GSD)
 - Models: Hugging Face cache (`~/.cache/huggingface/hub`) and Strata's own data folder
-- `~/.bashrc`, `~/.zshrc`: PATH line with marker `# ai-coding-setup PATH`
+- `~/.bashrc`, `~/.zshrc`: PATH line with marker `# ai-coding-setup PATH`; `${XDG_CONFIG_HOME:-~/.config}/fish/conf.d/ai-coding-setup.fish` (`fish_add_path -mP`) when fish is installed
 
 ### setup.ps1 / setup.cmd
 
@@ -117,17 +117,17 @@ Same sections in the same order. Parameters mirror the shell flags (`-Yes -Style
 ### models.tsv
 
 Columns: `id mode role engine min_vram min_ram size_gb ctx hf args` (`args` `-` = none). One row per (model, hardware band); the same id may appear in several bands but always with the same engine, ctx, hf and args (checked by `tests/check.sh`).
-- `mode`: `hybrid` (GPU + RAM; listed first, except the 4 GB / 16 GB rows, which sit after the gpu 16 rows), `gpu` (all layers on the GPU, `-ngl 999`, `min_ram` 0), `cpu` (`-ngl 0`). `gpu`/`hybrid` rows need a detected NVIDIA/AMD GPU unless `--mode` forces them.
+- `mode`: `hybrid` (GPU + RAM; listed first, except the 4 GB / 16 GB rows, which sit after the gpu 11 rows), `gpu` (all layers on the GPU, `-ngl 999`, `min_ram` 0), `cpu` (`-ngl 0`). `gpu`/`hybrid` rows need a detected NVIDIA/AMD GPU unless `--mode` forces them.
 - `role`: `strong` (default agent model) or `fast` (second, smaller model).
 - `engine`: `llama.cpp` (`hf` = `repo:quant` for `-hf`) or `strata` (`hf` = `family:model` for `strata launch`).
-- Fit (`fit`/`Get-Fit`): `no` if VRAM < min_vram or RAM < min_ram; `disk` if free disk < size + 3; else `ok`.
+- Fit (`fit`/`Get-Fit`): `no` if VRAM < min_vram or RAM < min_ram; `disk` if free disk < size + 3 (not for an id the last run saved); else `ok`.
 - Recommendation: first `ok` strong row + first `ok` fast row with a different id. None → the smallest row is printed as "does not fit" and the setup dies "No model fits". RAM < 7 and VRAM < 5.5 → warning; strong ctx < 65536 → `WEAK` (warns against GSD).
 
 ### merge-config.js
 
 `MODE=`:
 - `opencode`: `provider.local` (`@ai-sdk/openai-compatible`, `baseURL` = llama-swap `/v1`, timeouts 2147483647, one model per `MODELS` entry with `limit.context = ctx`, `output = ctx/8`), `model` = `small_model` = `local/<MODEL>`, `compaction.background=false`, `agent.title.disable=true`, `mcp.context7`, `permission {'*':'allow', execute:'deny'}` (user rules merged after; V2 `permissions` array converted). Other keys (also a user's V2 `providers`) are kept.
-- `llama-swap`: text edit of the YAML. Adds `globalTTL: 1800` / `healthCheckTimeout: 600` / `models:` only if missing; replaces only the blocks whose key is a `MODELS` id; appends `"id":` blocks (`name`, `cmd: |`, optional `cmdStop`/`proxy` + `unloadTimeout: 60`). Everything else stays byte-for-byte.
+- `llama-swap`: text edit of the YAML. Adds `globalTTL: 1800` / `healthCheckTimeout: 600` / `models:` only if missing; replaces only blocks it wrote (marker line `# ai-coding-setup: this entry is rewritten on every run`) whose key is a `MODELS` id; an unmarked user entry with a picked id is kept and a warning printed. Keys are read whole (`"gpt-oss-20b:high":`). Appends `"id":` blocks (marker, `name`, `cmd: |`, optional `cmdStop`/`proxy` + `unloadTimeout: 60`). Everything else stays byte-for-byte, BOM and CRLF included.
 - `oc-plugin`: add/remove `plugin[]` entries (`REMOVE=1`).
 - `json-defaults`: `DEFAULTS` only where missing, `OVERRIDE` always (GSD `defaults.json`).
 - `load()` tolerates JSONC and a BOM; every write leaves `<file>.bak`.
@@ -177,7 +177,7 @@ sequenceDiagram
 
 ## Conventions
 
-- Idempotent reruns: remember picks (`choices.conf`/`choices.json`), a rerun only adds models, merge configs instead of overwriting, remove only style plugins this setup installed (`style.conf`/`style.txt`), skip llama.cpp/llama-swap when present.
+- Idempotent reruns: remember picks (`choices.conf`/`choices.json`), a rerun only adds models, merge configs instead of overwriting, remove only style plugins this setup installed (`style.conf`/`style.txt`), skip llama-swap when present, reinstall llama.cpp only when `llama.cpp/variant.txt` is missing or names another build, never relaunch an installed Strata model, models from an earlier run need no free disk.
 - No timeouts on model requests: 2147483647 ms (largest timer value).
 - Known limits are marked `# shortcut:` comments.
 - Pins: caveman `v5.1.0`, nvm `v0.40.3`, `@opencode/cli@2`, `bmad-method@7`, `@opengsd/gsd-core@1`, Node ≥ 22 (24 with GSD). llama.cpp and llama-swap take the newest release.
@@ -192,7 +192,7 @@ sequenceDiagram
 - `~/.local/bin` must come before npm's bin dir on PATH, else `opencode` runs OpenCode without llama-swap.
 - Intel GPUs are not detected (CPU rows only).
 - `merge-config.js` rewrites `.bak` each call, so after several merges `.bak` is not the user's original.
-- `setup.cmd` always `pause`s and does not propagate the exit code. Fish shell rc is not updated.
+- `setup.cmd` always `pause`s and does not propagate the exit code. Fish gets the PATH from `fish/conf.d/ai-coding-setup.fish`, bash/zsh from an existing rc file only.
 
 ## Navigation Guide
 

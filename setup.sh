@@ -42,7 +42,7 @@ WRAP_MARK="# ai-coding-setup wrapper"
 
 # --------------------------------------------------------------- arguments ---
 ASSUME_YES=0; DRY_RUN=0; STYLE=""; WORKFLOW=""; MODEL_OVERRIDE=""; HW_MODE=""; C7_KEY=""; C7_KEY_SET=0
-WITH_EXTRAS=1; SIMULATE=""; PROJECTS=(); a=""; p=""
+WITH_EXTRAS=1; SIMULATE=""; PROJECTS=(); a=""; p=""; REFUSED=""
 usage() { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0; }
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -64,11 +64,8 @@ done
 case "$HW_MODE" in ""|gpu|cpu|hybrid) ;; *) echo "--mode must be gpu, cpu or hybrid"; exit 2 ;; esac
 
 # ----------------------------------------------------------------- output ---
-if [ -t 1 ]; then
-  C_B=$'\e[1m'; C_G=$'\e[32m'; C_Y=$'\e[33m'; C_R=$'\e[31m'; C_C=$'\e[36m'; C_0=$'\e[0m'
-else
-  C_B=""; C_G=""; C_Y=""; C_R=""; C_C=""; C_0=""
-fi
+C_B=""; C_G=""; C_Y=""; C_R=""; C_C=""; C_0=""
+[ -t 1 ] && { C_B=$'\e[1m'; C_G=$'\e[32m'; C_Y=$'\e[33m'; C_R=$'\e[31m'; C_C=$'\e[36m'; C_0=$'\e[0m'; }
 step() { printf '\n%s==> %s%s\n' "$C_B$C_C" "$*" "$C_0"; }
 info() { printf '    %s\n' "$@"; }
 ok()   { printf '    %s[ok]%s %s\n' "$C_G" "$C_0" "$*"; }
@@ -110,9 +107,10 @@ printf '%sLocal AI coding setup for Linux, v%s%s\n' "$C_B" "$SCRIPT_VERSION" "$C
 [ "$(id -u)" -eq 0 ] && warn "Running as root. Better: run as your normal user (sudo is used only where needed)."
 SUDO=""; [ "$(id -u)" -ne 0 ] && { have sudo && SUDO="sudo" || warn "sudo not found; system packages cannot be installed."; }
 
-# The model catalog and the config merger sit next to this script (fetched when it runs as `curl ... | bash`).
-SRC_DIR=$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || echo .)
-if [ ! -f "$SRC_DIR/models.tsv" ]; then
+# The model catalog and the config merger sit next to this script; fetched when it runs as `curl ... | bash`
+# (no script file then: a merge-config.js in the current folder must not run).
+if [ -f "${BASH_SOURCE[0]:-}" ] && [ -f "$(dirname "${BASH_SOURCE[0]}")/models.tsv" ]; then SRC_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+else
   SRC_DIR="$DATA_DIR"
   for f in models.tsv merge-config.js opencode-wrapper.sh; do curl -fsSL "$RAW_URL/$f" -o "$SRC_DIR/$f" || die "Could not download $f"; done
 fi
@@ -161,7 +159,7 @@ row() { IFS=$'\t' read -r R_ID R_MODE R_ROLE R_ENGINE R_VRAM R_RAM R_SIZE R_CTX 
 find_row() { local r; for r in "${ROWS[@]}"; do row "$r"; [ "$R_ID" = "$1" ] && return 0; done; return 1; }
 # gpu and hybrid rows need a usable GPU; --mode offers one kind only
 mode_ok() { if [ -n "$HW_MODE" ]; then [ "$1" = "$HW_MODE" ]; else [ "$1" = cpu ] || [ "$GPU_KIND" != cpu ]; fi; }
-fit() { if ! fge "$VRAM_GB" "$R_VRAM" || ! fge "$RAM_GB" "$R_RAM"; then echo no; elif fge "$DISK_GB" "$(fcalc "$R_SIZE+3")"; then echo ok; else echo disk; fi; }
+fit() { if ! fge "$VRAM_GB" "$R_VRAM" || ! fge "$RAM_GB" "$R_RAM"; then echo no; elif [[ " ${LAST_MODELS:-} " == *" $R_ID "* ]] || fge "$DISK_GB" "$(fcalc "$R_SIZE+3")"; then echo ok; else echo disk; fi; }
 picked() { case " ${PICKS[*]:-} " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
 runs_on() { case "$R_ENGINE $R_ARGS" in strata*) echo GPU+RAM ;; *"-ngl 999"*) echo GPU ;; *"-ngl 0"*) echo CPU ;; *) echo GPU+RAM ;; esac; }
 strata_ok() { local out; out=$("$STRATA" launch --family "${R_HF%%:*}" --model "${R_HF#*:}" --plan --no-tui --yes 2>&1) && return 0; warn "Strata refuses $R_ID:"; printf '%s\n' "$out" | tail -5 | sed 's/^/      /'; return 1; }
@@ -171,7 +169,7 @@ strata_fallback() {
   for i in "${!PICKS[@]}"; do
     find_row "${PICKS[$i]}"
     if [ "$R_ENGINE" != strata ] || strata_ok; then continue; fi
-    refused=$R_ID; after=0; PICKS[i]=""
+    refused=$R_ID; after=0; PICKS[i]=""; REFUSED="${REFUSED:-} $R_ID"
     for r in "${ROWS[@]}"; do
       row "$r"
       if [ "$R_ID" = "$refused" ]; then after=1; continue; fi
@@ -217,7 +215,8 @@ fi
 find_row "$REC_STRONG"; WEAK=0; [ "$R_CTX" -lt 65536 ] && WEAK=1
 known() { find_row "$1"; }
 DEF_PICKS="$REC_STRONG${REC_FAST:+ $REC_FAST}"
-KEEP=""; for id in $LAST_MODELS; do known "$id" && KEEP="$KEEP $id"; done
+# Earlier models stay the default; with --mode only those listed for that mode.
+KEEP=""; for id in $LAST_MODELS; do known "$id" && { [ -z "$HW_MODE" ] || [[ " ${IDS[*]:-} " == *" $id "* ]]; } && KEEP="$KEEP $id"; done
 [ -n "$KEEP" ] && { DEF_PICKS="${KEEP# }"; info "Last time: $DEF_PICKS (Enter keeps them, nothing new to download)"; }
 PICKS=()
 if [ -n "$MODEL_OVERRIDE" ]; then
@@ -352,18 +351,20 @@ gh_assets() {  # gh_assets owner/repo regex -> download URLs of the matching ass
 case "$(uname -m)" in aarch64|arm64) ARCH=arm64; LS_ARCH=arm64 ;; *) ARCH=x64; LS_ARCH=amd64 ;; esac
 step "llama.cpp"
 LLAMA_SERVER="$LC_DIR/llama-server"
-if [ ! -x "$LLAMA_SERVER" ]; then
-  case "$GPU_KIND" in
-    # CUDA 13 builds need driver 580+; older drivers get the CUDA 12 build (with its runtime, the cudart archive).
-    nvidia) CUDA=12; drv=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1)
-            [ "${drv%%.*}" -ge 580 ] 2>/dev/null && CUDA=13; want="ubuntu-cuda-$CUDA\.[0-9]+-$ARCH" ;;
-    amd) want="ubuntu-vulkan-$ARCH" ;;
-    *) want="ubuntu-$ARCH" ;;
-  esac
+case "$GPU_KIND" in
+  # CUDA 13 builds need driver 580+; older drivers get the CUDA 12 build (with its runtime, the cudart archive).
+  nvidia) CUDA=12; drv=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1)
+          [ "${drv%%.*}" -ge 580 ] 2>/dev/null && CUDA=13; want="ubuntu-cuda-$CUDA\.[0-9]+-$ARCH" ;;
+  amd) want="ubuntu-vulkan-$ARCH" ;;
+  *) want="ubuntu-$ARCH" ;;
+esac
+# The marker is written after every archive is in: a changed GPU/driver or a missing binary installs again.
+if [ ! -x "$LLAMA_SERVER" ] || [ "$(cat "$LC_DIR/variant.txt" 2>/dev/null)" != "$want" ]; then
   urls=$(gh_assets ggml-org/llama.cpp "^(cudart-)?llama-b[0-9]+-bin-$want\.tar\.gz$")
   [ -n "$urls" ] || die "No llama.cpp release matches $want (GitHub API: https://api.github.com/repos/ggml-org/llama.cpp/releases)."
-  mkdir -p "$LC_DIR"
-  for u in $urls; do info "Downloading ${u##*/}"; curl -fL# "$u" | tar xz -C "$LC_DIR" --strip-components=1 || die "Could not download $u"; done
+  rm -rf "$LC_DIR.new"; mkdir -p "$LC_DIR.new"   # unpacked beside the old build: a failed download keeps it
+  for u in $urls; do info "Downloading ${u##*/}"; curl -fL# "$u" | tar xz -C "$LC_DIR.new" --strip-components=1 || die "Could not download $u"; done
+  rm -rf "$LC_DIR"; mv "$LC_DIR.new" "$LC_DIR"; echo "$want" >"$LC_DIR/variant.txt"
 fi
 ok "llama.cpp $(grep -m1 -oE 'version: [0-9]+' <<<"$("$LLAMA_SERVER" --version 2>&1)" || true) in $LC_DIR"
 step "llama-swap"
@@ -395,9 +396,11 @@ fi
 [ "${#PICKS[@]}" -gt 0 ] || die "No model left to install."
 # OpenCode's default: among all installed models (this run's and earlier ones), the first in the catalog's strong rows.
 STRONG=""
-for r in "${ROWS[@]}"; do row "$r"; [ "$R_ROLE" = strong ] && [[ " ${PICKS[*]} $KEEP " == *" $R_ID "* ]] && { STRONG=$R_ID; break; }; done
+for r in "${ROWS[@]}"; do row "$r"; [ "$R_ROLE" = strong ] && [[ " ${PICKS[*]} $KEEP " == *" $R_ID "* && " $REFUSED " != *" $R_ID "* ]] && { STRONG=$R_ID; break; }; done
 STRONG="${STRONG:-${PICKS[0]}}"
 find_row "$STRONG"; STRONG_CTX=$R_CTX
+NEED_GB=0; for id in "${PICKS[@]}"; do find_row "$id"; [[ " $LAST_MODELS " == *" $id "* ]] || NEED_GB=$(fcalc "$NEED_GB+$R_SIZE"); done
+fge "$DISK_GB" "$NEED_GB" || warn "The new models need $NEED_GB GB together, only $DISK_GB GB is free: a download may fail."
 
 # ------------------------------------------------------------------- models ---
 # Downloaded now, so the first OpenCode request only loads the model.
@@ -405,10 +408,10 @@ step "Downloading models (this can take a while)"
 for id in "${PICKS[@]}"; do
   find_row "$id"
   info "$id ($R_SIZE GB, $R_ENGINE)"
-  if [ "$R_ENGINE" = strata ]; then
-    # Strata fetches its engine and model on the first launch: start it once now, then stop it.
-    "$STRATA" launch --family "${R_HF%%:*}" --model "${R_HF#*:}" --yes --no-tui && "$STRATA" launch --stop >/dev/null \
-      || warn "Strata could not start $id; the first OpenCode request will try again."
+  # Strata fetches its engine and model on the first launch: start it once now, then stop it. Not again on a
+  # rerun: a launch would restart a running engine.
+  if [ "$R_ENGINE" = strata ]; then [[ " $LAST_MODELS " == *" $id "* ]] || { "$STRATA" launch --family "${R_HF%%:*}" --model "${R_HF#*:}" --yes --no-tui \
+      && "$STRATA" launch --stop >/dev/null || warn "Strata could not start $id; the first OpenCode request will try again."; }
   else
     "$LC_DIR/llama" download -hf "$R_HF" --no-mmproj || die "Could not download $id ($R_HF)."
   fi
@@ -445,7 +448,7 @@ ok "Configured $OC_CONFIG (provider 'local', default local/$STRONG, Context7, al
 # Never over a file without our marker line (your own wrapper or script).
 WRAP_NOTICE=""
 if [ -e "$OC_WRAPPER" ] && ! grep -qF "$WRAP_MARK" "$OC_WRAPPER"; then
-  WRAP_NOTICE="Kept your own $OC_WRAPPER. To use the setup's wrapper (starts and stops the local models), move it away and rerun the setup. Or start llama-swap yourself: $BIN_DIR/llama-swap -config $LS_CONFIG -listen 127.0.0.1:8090"
+  WRAP_NOTICE="Kept $OC_WRAPPER: this setup did not write it (your own script, or an OpenCode that npm installed there). To use the setup's wrapper (starts and stops the local models), move it away and rerun the setup. Or start llama-swap yourself: $BIN_DIR/llama-swap -config $LS_CONFIG -listen 127.0.0.1:8090"
   warn "$WRAP_NOTICE"
 else
   t=$(cat "$SRC_DIR/opencode-wrapper.sh")
@@ -570,7 +573,7 @@ verify "llama-swap" "$BIN_DIR/llama-swap" -version
 [ -n "$STRATA" ] && verify "Strata" "$STRATA" --version
 verify "opencode wrapper (or its notice)" wrapper_ok
 verify "OpenCode config ($OC_CONFIG)" oc_config_ok
-for id in "${PICKS[@]}"; do verify "llama-swap entry $id" grep -qF "\"$id\":" "$LS_CONFIG"; done
+for id in "${PICKS[@]}"; do verify "llama-swap entry $id" grep -qE "^[[:space:]]*[\"']?${id//./\\.}[\"']?:" "$LS_CONFIG"; done
 [ "$WITH_EXTRAS" -eq 1 ] && verify "uv (Cartographer)" have uv
 for c in $INIT_CMDS; do verify "$c helper" test -x "$BIN_DIR/$c"; done
 oc_has() { grep -q "$1" "$OC_CONFIG"; }

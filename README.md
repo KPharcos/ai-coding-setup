@@ -52,13 +52,15 @@ remove it yourself).
 3. Installs **OpenCode V2** from npm (`@opencode/cli@2`; an npm-installed V1 `opencode-ai` is replaced).
 4. Installs **llama.cpp** (newest release build: CUDA for NVIDIA, Vulkan for AMD, CPU otherwise) into
    `~/.local/share/ai-coding-setup/llama.cpp` (Windows: `%LOCALAPPDATA%\ai-coding-setup\llama.cpp`) and
-   **llama-swap** into `~/.local/bin`. Both are skipped when already there.
+   **llama-swap** into `~/.local/bin`. llama-swap is skipped when already there; llama.cpp is installed again
+   only when the build variant changes (new GPU or driver) or an earlier download did not finish.
 5. Installs **Strata** with its official installer, only when a Strata row is picked. Strata's own
    `--plan` check runs first; if it refuses the machine, the next fitting strong row is used instead.
 6. **Downloads the picked models** now (llama.cpp: `llama download -hf ...` into the Hugging Face cache;
    Strata: one launch and stop), so the first request only loads the model.
 7. **Writes the configs**, keeping what you have (`.bak` backups):
-   - `~/.config/llama-swap/config.yaml`: one entry per picked model; your own entries stay byte for byte.
+   - `~/.config/llama-swap/config.yaml`: one entry per picked model; your own entries stay byte for byte
+     (line endings and BOM too). An entry of yours named like a catalog id is kept and used, with a warning.
      `globalTTL: 1800` unloads an idle model after 30 minutes, `healthCheckTimeout: 600` gives a first start time.
    - `~/.config/opencode/opencode.json`: a provider `local` (llama-swap at `http://127.0.0.1:8090/v1`) with
      every picked model as `local/<id>`; the strong pick is the default model and the small model (one model

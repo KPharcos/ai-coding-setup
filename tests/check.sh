@@ -77,6 +77,16 @@ check "llama-swap: a rerun with the same model changes nothing" "" "$(diff "$T/s
 rm -f "$T/new.yaml"; merge MODE=llama-swap CFG_FILE="$T/new.yaml" MODELS='[{"id":"s","name":"S","cmd":"sh -c \"x && exec sleep infinity\"","cmdStop":"sh -c \"x --stop; kill ${PID}\"","proxy":"http://127.0.0.1:8080"}]'
 check "llama-swap: new file has the TTL, health timeout and a Strata entry" "globalTTL: 1800;healthCheckTimeout: 600;\"s\":;cmdStop: |;proxy: http://127.0.0.1:8080" \
   "$(grep -oE '^(globalTTL|healthCheckTimeout): [0-9]+|"s":|cmdStop: \||proxy: [^ ]+' "$T/new.yaml" | tr '\n' ';' | sed 's/;$//')"
+# A user's CRLF file with a BOM, keys with a colon and an own entry named like a catalog id
+printf '\xef\xbb\xbf# mine\r\nmodels:\r\n  "gpt-oss-20b:high":\r\n    cmd: srv high\r\n  gpt-oss-20b:low:\r\n    cmd: srv low\r\n  "a":\r\n    cmd: my own a\r\n' >"$T/crlf.yaml"
+cp "$T/crlf.yaml" "$T/crlf.orig"
+merge MODE=llama-swap CFG_FILE="$T/crlf.yaml" MODELS='[{"id":"gpt-oss-20b","name":"g","cmd":"srv g"},{"id":"a","name":"a","cmd":"srv a"}]' 2>"$T/crlf.err"
+check "llama-swap: BOM and CRLF kept, own lines byte-for-byte" "efbbbf|$(wc -l <"$T/crlf.yaml")|same" \
+  "$(head -c3 "$T/crlf.yaml" | od -An -tx1 | tr -d ' ')|$(grep -c $'\r$' "$T/crlf.yaml")|$(cmp -s <(sed -n '3,8p' "$T/crlf.orig") <(sed -n '5,10p' "$T/crlf.yaml") && echo same)"
+check "llama-swap: keys with a colon are not taken for gpt-oss-20b" "1|1|1" \
+  "$(grep -c '^  "gpt-oss-20b:high":' "$T/crlf.yaml")|$(grep -c '^  gpt-oss-20b:low:' "$T/crlf.yaml")|$(grep -c '^  "gpt-oss-20b":' "$T/crlf.yaml")"
+check "llama-swap: own entry with a catalog id kept, not doubled, warned" "1|1|1" \
+  "$(grep -c '"a":' "$T/crlf.yaml")|$(grep -c 'my own a' "$T/crlf.yaml")|$(grep -c 'kept your own llama-swap entry "a"' "$T/crlf.err")"
 if command -v llama-swap >/dev/null; then
   if llama-swap -config "$T/new.yaml" -validate >/dev/null 2>&1 && llama-swap -config "$T/swap.yaml" -validate >/dev/null 2>&1; then pass "llama-swap -validate accepts the files"
   else fail "llama-swap -validate accepts the files"; fi
@@ -146,7 +156,7 @@ out=$(dry --dry-run --model nope --simulate 31,8,600); code=$?
 check "REQ-05 unknown id: exit 2 with the valid ids" "2|1|1" "$code|$(grep -c 'Unknown model id: nope' <<<"$out")|$(grep -cx '  qwen3.5-0.8b' <<<"$out")"
 out=$(dry --dry-run --simulate 31,8,20)
 check "REQ-08 low disk: shown as disk, skipped" "1|Models: qwen3-coder-30b-iq3 qwen3.5-9b-q4" \
-  "$(grep -cE 'qwen4-35b-a3b-compact .*disk \(needs 21.0 GB' <<<"$out")|$(grep -o 'Models: .*' <<<"$out")"
+  "$(grep -cE 'qwen4-35b-a3b-compact .*disk \(needs 37.5 GB' <<<"$out")|$(grep -o 'Models: .*' <<<"$out")"
 out=$(dry --dry-run --simulate 32,8,600 --mode cpu)
 check "REQ-09 --mode cpu on a GPU machine: CPU rows only" "Models: qwen3-coder-30b-cpu granite-4.0-h-tiny|0" \
   "$(grep -o 'Models: .*' <<<"$out")|$(grep -cE '^ +[0-9]+\) .* (GPU|GPU\+RAM) ' <<<"$out")"
@@ -155,8 +165,14 @@ pair=$(picks --simulate 30,8,15)
 check "recommended pair is two different models" "Models: qwen3.5-9b-q4 qwen3.5-9b-iq3" "$pair"
 check "24 GB GPU + 16 GB RAM: gpu-band model, not the hybrid 30B" "qwen3.8-27b-q4" "$(picks --simulate 16,24,600 | cut -d' ' -f2)"
 check "8 GB GPU + 16 GB RAM: hybrid 30B IQ3" "qwen3-coder-30b-iq3" "$(picks --simulate 16,8,600 | cut -d' ' -f2)"
+check "12 GB GPU + 16 GB RAM: gpu-band Qwen3.5 9B Q6" "qwen3.5-9b-q6" "$(picks --simulate 16,12,600 | cut -d' ' -f2)"
 printf 'LAST_MODELS=%q\n' "qwen3.5-2b qwen3.5-0.8b" >"$T/home/.config/ai-coding-setup/choices.conf"
 check "models from the last run are the defaults" "Models: qwen3.5-2b qwen3.5-0.8b" "$(picks --simulate 31,8,600)"
+printf 'LAST_MODELS=%q\n' "qwen3.5-9b-q4 qwen3.5-2b" >"$T/home/.config/ai-coding-setup/choices.conf"
+check "--mode cpu keeps only the last models listed for cpu" "Models: qwen3.5-2b" "$(picks --simulate 31,8,600 --mode cpu)"
+printf 'LAST_MODELS=%q\n' "qwen3.5-9b-q4" >"$T/home/.config/ai-coding-setup/choices.conf"
+check "a model from the last run needs no free disk" "Models: qwen3.5-9b-q4" "$(picks --simulate 31,8,2)"
+rm "$T/home/.config/ai-coding-setup/choices.conf"
 
 echo "Strata fallback (setup.sh, REQ-06)"
 cut_out setup.sh '^row\(\) ' '^}$' >"$T/c.sh"
@@ -167,11 +183,33 @@ c_sh() {  # c_sh STRATA picks... -> picks after the fallback, then what was prin
     info(){ echo \"\$*\"; }; ok(){ echo \"ok \$*\"; }; warn(){ echo \"warn \$*\"; }
     ROWS=(); while IFS= read -r l; do ROWS+=(\"\$l\"); done < <(tail -n +2 models.tsv)
     VRAM_GB=8; RAM_GB=31; DISK_GB=600; GPU_KIND=nvidia; HW_MODE=''; STRATA='$T/$1'; shift; PICKS=(\"\$@\")
-    . '$T/c.sh'; strata_fallback >'$T/c.out'; echo \"\${PICKS[*]}\"" _ "$@"
+    . '$T/c.sh'; strata_fallback >'$T/c.out'; echo \${REFUSED:-} >'$T/c.ref'; echo \"\${PICKS[*]}\"" _ "$@"
 }
 check "REQ-06 Strata refuses: next fitting strong row (llama.cpp Qwen4 IQ3_XXS)" "qwen4-35b-a3b-iq3 qwen3.5-9b-q4" "$(c_sh strata-no qwen4-35b-a3b-compact qwen3.5-9b-q4)"
 check "REQ-06 Strata's reason is printed" "1" "$(grep -c 'too small for compact' "$T/c.out")"
+check "REQ-06 the refused id is recorded (never the default model)" "qwen4-35b-a3b-compact" "$(cat "$T/c.ref")"
 check "Strata accepts: picks unchanged" "qwen4-35b-a3b-compact qwen3.5-9b-q4" "$(c_sh strata-yes qwen4-35b-a3b-compact qwen3.5-9b-q4)"
+
+echo "llama.cpp install (setup.sh, stubbed download)"
+cut_out setup.sh '^LLAMA_SERVER="\$LC_DIR/llama-server"' '^fi$' >"$T/lc.sh"
+mkdir -p "$T/lcsrc/llama-b1-bin-ubuntu-x64"; printf '#!/bin/sh\n' >"$T/lcsrc/llama-b1-bin-ubuntu-x64/llama-server"; chmod +x "$T/lcsrc/llama-b1-bin-ubuntu-x64/llama-server"
+tar czf "$T/lc.tgz" -C "$T/lcsrc" llama-b1-bin-ubuntu-x64
+lc_sh() {  # lc_sh GPU_KIND [fail] -> each curl call is logged to lc.log
+  bash -c "set -euo pipefail; info(){ :; }; die(){ echo die; exit 1; }; gh_assets(){ echo https://x/llama-b1-bin-ubuntu-x64.tar.gz; }
+    curl(){ echo curl >>'$T/lc.log'; [ -z '${2:-}' ] && cat '$T/lc.tgz'; }
+    GPU_KIND=$1; ARCH=x64; LC_DIR='$T/lc'; . '$T/lc.sh'" 2>/dev/null
+}
+lc_sh cpu; lc_sh cpu
+check "llama.cpp: installed once, the marker names the build" "1|ubuntu-x64|yes" \
+  "$(wc -l <"$T/lc.log")|$(cat "$T/lc/variant.txt")|$([ -f "$T/lc/llama-server" ] && echo yes)"
+touch "$T/lc/old"; : >"$T/lc.log"; lc_sh amd
+check "llama.cpp: another GPU kind installs again into a clean folder" "1|ubuntu-vulkan-x64|no" \
+  "$(wc -l <"$T/lc.log")|$(cat "$T/lc/variant.txt")|$([ -e "$T/lc/old" ] && echo yes || echo no)"
+out=$(lc_sh cpu fail)
+check "llama.cpp: a failed download keeps the old build, the next run retries" "die|ubuntu-vulkan-x64|yes|ubuntu-x64" \
+  "$out|$(cat "$T/lc/variant.txt")|$([ -f "$T/lc/llama-server" ] && echo yes)|$(lc_sh cpu; cat "$T/lc/variant.txt")"
+rm "$T/lc/llama-server"; : >"$T/lc.log"; lc_sh cpu
+check "llama.cpp: a missing llama-server is installed again" "1|yes" "$(wc -l <"$T/lc.log")|$([ -f "$T/lc/llama-server" ] && echo yes)"
 
 echo "opencode wrapper (REQ-07 and the auto-stop)"
 cut_out setup.sh '^WRAP_NOTICE=""' '^fi$' >"$T/w.sh"
@@ -240,6 +278,11 @@ PS
   dry_ps -Simulate 31,8,600 -Model nope >/dev/null; check "PS1 REQ-05 unknown id: exit 2" "2" "$?"
   mkdir -p "$T/win/ai-coding-setup"; echo '{ "models": "qwen3.5-2b" }' >"$T/win/ai-coding-setup/choices.json"
   check "PS1 models from the last run are the defaults" "Models: qwen3.5-2b" "$(dry_ps -Simulate 31,8,600 | grep -o 'Models: .*')"
+  check "PS1 12 GB GPU + 16 GB RAM" "Models: qwen3.5-9b-q6 qwen3.5-4b-q4" "$(rm "$T/win/ai-coding-setup/choices.json"; dry_ps -Simulate 16,12,600 | grep -o 'Models: .*')"
+  echo '{ "models": "qwen3.5-9b-q4 qwen3.5-2b" }' >"$T/win/ai-coding-setup/choices.json"
+  check "PS1 -Mode cpu keeps only the last models listed for cpu" "Models: qwen3.5-2b" "$(dry_ps -Simulate 31,8,600 -Mode cpu | grep -o 'Models: .*')"
+  echo '{ "models": "qwen3.5-9b-q4" }' >"$T/win/ai-coding-setup/choices.json"
+  check "PS1 a model from the last run needs no free disk" "Models: qwen3.5-9b-q4" "$(dry_ps -Simulate 31,8,2 | grep -o 'Models: .*')"
 fi
 
 echo
