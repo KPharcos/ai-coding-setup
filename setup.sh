@@ -162,7 +162,7 @@ mode_ok() { if [ -n "$HW_MODE" ]; then [ "$1" = "$HW_MODE" ]; else [ "$1" = cpu 
 fit() { if ! fge "$VRAM_GB" "$R_VRAM" || ! fge "$RAM_GB" "$R_RAM"; then echo no; elif [[ " ${LAST_MODELS:-} " == *" $R_ID "* ]] || fge "$DISK_GB" "$(fcalc "$R_SIZE+3")"; then echo ok; else echo disk; fi; }
 picked() { case " ${PICKS[*]:-} " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
 runs_on() { case "$R_ENGINE $R_ARGS" in strata*) echo GPU+RAM ;; *"-ngl 999"*) echo GPU ;; *"-ngl 0"*) echo CPU ;; *) echo GPU+RAM ;; esac; }
-strata_ok() { local out; out=$("$STRATA" launch --family "${R_HF%%:*}" --model "${R_HF#*:}" --plan --no-tui --yes 2>&1) && return 0; warn "Strata refuses $R_ID:"; printf '%s\n' "$out" | tail -5 | sed 's/^/      /'; return 1; }
+strata_ok() { local out; [ "$STRATA" = false ] && { warn "Strata is missing: $R_ID cannot run."; return 1; }; out=$("$STRATA" launch --family "${R_HF%%:*}" --model "${R_HF#*:}" --plan --no-tui --yes 2>&1) && return 0; warn "Strata refuses $R_ID:"; printf '%s\n' "$out" | tail -5 | sed 's/^/      /'; return 1; }
 # A Strata pick that Strata's own --plan check refuses is replaced by the next fitting strong row.
 strata_fallback() {
   local i r refused after
@@ -360,7 +360,7 @@ case "$GPU_KIND" in
 esac
 # The marker is written after every archive is in: a changed GPU/driver or a missing binary installs again.
 if [ ! -x "$LLAMA_SERVER" ] || [ "$(cat "$LC_DIR/variant.txt" 2>/dev/null)" != "$want" ]; then
-  urls=$(gh_assets ggml-org/llama.cpp "^(cudart-)?llama-b[0-9]+-bin-$want\.tar\.gz$")
+  urls=$(gh_assets ggml-org/llama.cpp "^(cudart-)?llama-b[0-9]+-bin-$want\.tar\.gz$") || die "Could not reach the GitHub API for llama.cpp."
   [ -n "$urls" ] || die "No llama.cpp release matches $want (GitHub API: https://api.github.com/repos/ggml-org/llama.cpp/releases)."
   rm -rf "$LC_DIR.new"; mkdir -p "$LC_DIR.new"   # unpacked beside the old build: a failed download keeps it
   for u in $urls; do info "Downloading ${u##*/}"; curl -fL# "$u" | tar xz -C "$LC_DIR.new" --strip-components=1 || die "Could not download $u"; done
@@ -369,7 +369,7 @@ fi
 ok "llama.cpp $(grep -m1 -oE 'version: [0-9]+' <<<"$("$LLAMA_SERVER" --version 2>&1)" || true) in $LC_DIR"
 step "llama-swap"
 if [ ! -x "$BIN_DIR/llama-swap" ]; then
-  u=$(gh_assets mostlygeek/llama-swap "^llama-swap_[0-9.]+_linux_${LS_ARCH}\.tar\.gz$" | head -1)
+  u=$(gh_assets mostlygeek/llama-swap "^llama-swap_[0-9.]+_linux_${LS_ARCH}\.tar\.gz$" | head -1) || die "Could not reach the GitHub API for llama-swap."
   [ -n "$u" ] || die "No llama-swap release for linux_$LS_ARCH."
   curl -fsSL "$u" | tar xz -C "$BIN_DIR" llama-swap || die "Could not download $u"
 fi
@@ -411,7 +411,7 @@ for id in "${PICKS[@]}"; do
   # Strata fetches its engine and model on the first launch: start it once now, then stop it. Not again on a
   # rerun: a launch would restart a running engine.
   if [ "$R_ENGINE" = strata ]; then [[ " $LAST_MODELS " == *" $id "* ]] || { "$STRATA" launch --family "${R_HF%%:*}" --model "${R_HF#*:}" --yes --no-tui \
-      && "$STRATA" launch --stop >/dev/null || warn "Strata could not start $id; the first OpenCode request will try again."; }
+      && "$STRATA" launch --stop >/dev/null || { warn "Strata could not start $id; the first OpenCode request will try again."; continue; }; }
   else
     "$LC_DIR/llama" download -hf "$R_HF" --no-mmproj || die "Could not download $id ($R_HF)."
   fi

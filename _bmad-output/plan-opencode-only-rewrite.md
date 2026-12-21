@@ -12,7 +12,7 @@ review: quick
 review_source: pinned
 lenses_ran: [quick]
 review_loop_iteration: 0
-followup_review_recommended: true
+followup_review_recommended: false
 context: ['docs/CODEBASE_MAP.md']
 warnings: [oversized]
 deferred:
@@ -37,6 +37,13 @@ deferred:
     location: >-
       setup.ps1 Add-UserPath
     severity: medium
+  - summary: >-
+      Single-slot OpenCode and GSD settings are defaults, so a user's own value (for example compaction.background true) wins on every run.
+    evidence: |-
+      Pre-existing: the same Object.assign defaults are at 4ead811 setup.sh:745, and the json-defaults case in tests/check.sh asserts that user keys win. Enforcing the values would override the user's own explicit choice, so this is a rule decision, not a defect of this change.
+    location: >-
+      merge-config.js:38
+    severity: low
 ---
 
 <intent-contract>
@@ -144,6 +151,7 @@ deferred:
 - The caveman uninstaller cannot be limited to one agent; it runs with an empty `CLAUDE_CONFIG_DIR` so `~/.claude` is never touched.
 - Intel GPUs are not detected (CPU rows only); only NVIDIA (nvidia-smi / registry) and AMD (sysfs / registry).
 - Catalog order deviates from "hybrid rows first": the two hybrid 4/16 rows (`qwen3-coder-30b-iq3`, `qwen3.5-4b-iq4`) sit after the gpu 11 rows, so 12-24 GB GPUs with 16 GB RAM get their gpu-band models; all other hybrid rows stay first.
+- Hybrid rows of `qwen3.8-27b-q5`, `qwen3.8-27b-q4`, `qwen3.5-9b-q4`, `qwen3.5-9b-iq3` and `qwen3.5-4b-iq4` keep `-ngl 999` instead of the Design Notes' `--fit on`: each id also has a gpu row, the same-id rule needs identical args, and the hybrid row only adds a RAM floor (review pass 3).
 
 ## Plan Change Log
 
@@ -184,6 +192,17 @@ deferred:
   - `[medium]` `[patch]` Under `curl | bash` a `merge-config.js` in the current folder would run — the script folder is used only when the script is a real file.
   - `[low]` `[patch]` Every rerun launched and stopped Strata, killing a running engine — skipped for installed ids; no test.
   - `[low]` `[patch]` docs/CODEBASE_MAP.md said fish is not updated — fixed, fish file listed.
+
+### 2026-12-21 — Review pass
+- verdicts: 7 findings — high 0, medium 2, low 4, false 1, maybe-false 0
+- findings:
+  - `[false]` `[reject]` Windows CUDA and Vulkan zips lack `llama-server.exe` and `llama.exe`, so setup.ps1 never gets the server — refuted: release b13565 lists both binaries beside the backend DLL: `llama-b13565-bin-win-cuda-12.4-x64.zip` (53 entries: `llama-server.exe`, `llama.exe`, `ggml-cuda.dll`), and the CUDA 13 and Vulkan zips the same. The finding read upstream workflow text at another commit, not the shipped asset; only the newest release was listed.
+  - `[medium]` `[patch]` setup.sh and setup.ps1 printed "<id> ready" after a failed Strata pre-download, though the model was not on disk — fixed: a failed launch warns and skips the ready line in both scripts; the warn text is kept.
+  - `[low]` `[patch]` With Strata missing, setup.sh printed "Strata refuses <id>" with a blank line, while setup.ps1 prints "Strata is missing" — fixed: `strata_ok` prints the setup.ps1 notice and returns without running Strata; a check.sh case covers it.
+  - `[low]` `[patch]` A failed GitHub API call stops setup.sh with no message under `set -euo pipefail`, and setup.ps1 reports "No llama.cpp release matches" — fixed: both stop with "Could not reach the GitHub API for …". The baseline had no such download, so this change introduced it.
+  - `[low]` `[defer]` Single-slot OpenCode and GSD settings are defaults, so a user's own value wins on every run (`merge-config.js:38`) — pre-existing: the same line is at 4ead811 setup.sh:745, and the json-defaults test asserts that user keys win. Enforcing would override the user's explicit choice, so it is a rule decision; recorded in the deferred list.
+  - `[low]` `[reject]` Five hybrid rows (`qwen3.8-27b-q5`, `qwen3.8-27b-q4`, `qwen3.5-9b-q4`, `qwen3.5-9b-iq3`, `qwen3.5-4b-iq4`) use `-ngl 999`, not the Design Notes' `--fit on` — no harm shown: each id has a gpu row with identical args and VRAM floor, so the hybrid row only adds a RAM floor and no new load failure; the same-id rule forces identical args, and changing them would break that rule. Recorded in Implementation Notes.
+  - `[medium]` `[defer]` merge-config.js rewrites `.bak` on every call, so an unparseable user opencode.json is lost after a second merge in the same run — carried: `merge-config.js:6` still copies on each read; already in the deferred list, not added again.
 
 ## Design Notes
 
@@ -247,19 +266,34 @@ llama.cpp `args`:
 
 Status: built
 
-**Summary:** Follow-up review of the OpenCode-only installer: 15 defects fixed. Main ones: the user's own llama-swap entries are no longer overwritten; Strata disk sizes corrected; reruns respect `--mode`, need no disk for installed models and leave a running Strata alone; llama.cpp is reinstalled when the build variant changes, without losing the old build on a failed download; `curl | bash` no longer picks up files from the current folder.
+**Summary:** OpenCode-only installer with a hardware model map, as built in 18141ee and fixed in c2ab86a. This third review pass patched three things: a failed Strata pre-download no longer prints "ready"; a missing Strata prints the setup.ps1 notice in both scripts; a failed GitHub API call stops with a clear message. No high finding, so the work has converged.
 
 **Files changed:**
-- `setup.sh`, `setup.ps1` -- the fixes above (598 / 599 lines).
-- `merge-config.js` -- marker-based entry ownership, whole keys, BOM and CRLF kept.
-- `models.tsv` -- Strata sizes, two rows moved.
-- `tests/check.sh` -- new cases for the fixes.
-- `README.md`, `docs/CODEBASE_MAP.md` -- llama.cpp reinstall rule, entry ownership, disk rule, fish.
+- `setup.sh`, `setup.ps1` -- the three patches above (598 / 599 lines).
+- `tests/check.sh` -- a Strata-missing case; `c_sh` takes the Strata value.
+- `_bmad-output/plan-opencode-only-rewrite.md` -- triage log, deferred item, Implementation Notes line, this result.
 
-**Review:** 17 findings; 15 patched (high 1, medium 9, low 5), 2 deferred as unverified (Strata `--plan` warnings; Windows Machine PATH), 0 rejected.
+**Review findings breakdown:** 7 findings from the quick lens (pinned).
+- Patched 3: medium 1 (ready line after a failed Strata pre-download), low 2 (missing-Strata notice, GitHub API failure message).
+- Deferred 1 new: low, single-slot settings are defaults (pre-existing, a rule decision). Carried 1: medium, `.bak` overwrite (already deferred earlier).
+- Rejected 2: `false` -- Windows binaries (the shipped release zips contain `llama-server.exe`); `low` -- hybrid rows keep `-ngl 999` (no harm shown, same-id rule).
 
-**Follow-up review recommended:** true -- this pass patched a high (entry ownership). Unverified risk: the combined disk warning, the Strata relaunch skip, leaving refused ids out of the default and the Windows wrapper BOM have no test.
+**Follow-up review recommended:** false. This pass patched no high (patched counts: high 0, medium 1, low 2), so the work has converged.
 
-**Verification:** `bash tests/check.sh` -- all passed (with shellcheck and pwsh); `bash tests/smoke.sh` -- all 5 passed; line counts 598 / 599 (< 600); the setup.ps1 llama.cpp block run once by hand with stubs. The setup was not run for real on the user's machine.
+**Verification:**
+- `bash tests/check.sh` -- all passed (shellcheck and pwsh on PATH), including the new Strata-missing case.
+- `bash tests/smoke.sh` -- all 5 passed.
+- Line counts: setup.sh 598, setup.ps1 599 (both under 600).
+- Windows asset layout checked by listing release b13565's zips over HTTP range requests; nothing extracted or installed.
+- setup.ps1 changes parsed by pwsh only.
+- The user's machine was not touched.
 
-**Residual risks:** never run under Windows PowerShell 5.1 or on real Windows; no real `strata launch` or GPU build exercised; both scripts are at the 600-line limit; entries written by commit 18141ee carry no marker, so a rerun keeps them as the user's; the disk rule compares GB sizes with GiB of free space, so it is a few GB cautious for Strata; Intel GPUs fall back to CPU rows; llama.cpp is unpinned.
+**Residual risks:**
+- Never run under Windows PowerShell 5.1 or on real Windows.
+- The setup.ps1 "ready" and GitHub-message changes are parse-checked only; no test runs them.
+- In setup.sh, a Strata launch that works but whose `--stop` fails prints "could not start" (the model is downloaded).
+- A failed Strata pre-download is not retried by a rerun; the first OpenCode request downloads it.
+- Both scripts sit at the 600-line limit.
+- Windows asset layout was checked for release b13565 only (newest at check time).
+- Still unverified and deferred: Strata `--plan` warnings, Windows PATH shadowing.
+- Deferred: user values override single-slot settings; `.bak` overwrite (pre-existing).

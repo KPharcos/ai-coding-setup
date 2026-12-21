@@ -182,13 +182,15 @@ c_sh() {  # c_sh STRATA picks... -> picks after the fallback, then what was prin
   bash -c "set -euo pipefail; $(sed -n '/^fge()/p; /^fcalc()/p' setup.sh)
     info(){ echo \"\$*\"; }; ok(){ echo \"ok \$*\"; }; warn(){ echo \"warn \$*\"; }
     ROWS=(); while IFS= read -r l; do ROWS+=(\"\$l\"); done < <(tail -n +2 models.tsv)
-    VRAM_GB=8; RAM_GB=31; DISK_GB=600; GPU_KIND=nvidia; HW_MODE=''; STRATA='$T/$1'; shift; PICKS=(\"\$@\")
+    VRAM_GB=8; RAM_GB=31; DISK_GB=600; GPU_KIND=nvidia; HW_MODE=''; STRATA='$1'; shift; PICKS=(\"\$@\")
     . '$T/c.sh'; strata_fallback >'$T/c.out'; echo \${REFUSED:-} >'$T/c.ref'; echo \"\${PICKS[*]}\"" _ "$@"
 }
-check "REQ-06 Strata refuses: next fitting strong row (llama.cpp Qwen4 IQ3_XXS)" "qwen4-35b-a3b-iq3 qwen3.5-9b-q4" "$(c_sh strata-no qwen4-35b-a3b-compact qwen3.5-9b-q4)"
+check "REQ-06 Strata refuses: next fitting strong row (llama.cpp Qwen4 IQ3_XXS)" "qwen4-35b-a3b-iq3 qwen3.5-9b-q4" "$(c_sh "$T/strata-no" qwen4-35b-a3b-compact qwen3.5-9b-q4)"
 check "REQ-06 Strata's reason is printed" "1" "$(grep -c 'too small for compact' "$T/c.out")"
 check "REQ-06 the refused id is recorded (never the default model)" "qwen4-35b-a3b-compact" "$(cat "$T/c.ref")"
-check "Strata accepts: picks unchanged" "qwen4-35b-a3b-compact qwen3.5-9b-q4" "$(c_sh strata-yes qwen4-35b-a3b-compact qwen3.5-9b-q4)"
+check "Strata accepts: picks unchanged" "qwen4-35b-a3b-compact qwen3.5-9b-q4" "$(c_sh "$T/strata-yes" qwen4-35b-a3b-compact qwen3.5-9b-q4)"
+check "Strata missing: not run, same notice as setup.ps1, next strong row" "qwen4-35b-a3b-iq3 qwen3.5-9b-q4|1|0" \
+  "$(c_sh false qwen4-35b-a3b-compact qwen3.5-9b-q4)|$(grep -c 'Strata is missing: qwen4-35b-a3b-compact cannot run\.' "$T/c.out")|$(grep -c 'refuses' "$T/c.out")"
 
 echo "llama.cpp install (setup.sh, stubbed download)"
 cut_out setup.sh '^LLAMA_SERVER="\$LC_DIR/llama-server"' '^fi$' >"$T/lc.sh"

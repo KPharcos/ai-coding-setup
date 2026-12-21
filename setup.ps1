@@ -362,7 +362,7 @@ switch ($GpuKind) {
 }
 # The marker is written after every archive is in: a changed GPU/driver or a missing binary installs again.
 if (-not (Test-Path $LlamaServer) -or "$(Get-Content -LiteralPath $LcMark -ErrorAction SilentlyContinue)" -ne $want) {
-    try { $urls = Get-GhAssets 'ggml-org/llama.cpp' "^(cudart-)?llama-(b\d+-)?bin-$want\.zip$" } catch { $urls = @() }
+    try { $urls = Get-GhAssets 'ggml-org/llama.cpp' "^(cudart-)?llama-(b\d+-)?bin-$want\.zip$" } catch { Die "Could not reach the GitHub API for llama.cpp: $_" }
     if (-not $urls.Count) { Die "No llama.cpp release matches $want." }
     Remove-Item -LiteralPath "$LcDir.new" -Recurse -Force -ErrorAction SilentlyContinue   # unpacked beside the old build: a failed download keeps it
     try { foreach ($u in $urls) { Expand-Url $u "$LcDir.new" } } catch { Die "llama.cpp download failed: $_" }
@@ -410,7 +410,7 @@ foreach ($id in $Picks) {
     if ($r.engine -eq 'strata') {
         # Strata fetches its engine and model on the first launch: start it once now, then stop it (not on a rerun: that would restart a running engine).
         if ($lastIds -contains $id) {} elseif ((Run $Strata @('launch', '--family', $fm[0], '--model', $fm[1], '--yes', '--no-tui')) -eq 0) { Run $Strata @('launch', '--stop') -Quiet | Out-Null }
-        else { Warn "Strata could not start $id; the first OpenCode request will try again." }
+        else { Warn "Strata could not start $id; the first OpenCode request will try again."; continue }
     } elseif ((Run (Join-Path $LcDir 'llama.exe') @('download', '-hf', $r.hf, '--no-mmproj')) -ne 0) { Die "Could not download $id ($($r.hf))." }
     Ok "$id ready"
 }
