@@ -59,7 +59,9 @@ remove it yourself).
    instead.
 6. **Downloads the picked models** now (llama.cpp: `llama download -hf ...` into the Hugging Face cache;
    Strata: one launch and stop), so the first request only loads the model. A Strata model whose launch fails is
-   not remembered as installed, so the next setup run launches it again (the first OpenCode request also tries).
+   remembered as pending, not as installed: it stays a default pick (and the default model) on the next run,
+   which launches it again until a launch works (the first OpenCode request also tries). A failing stop after a
+   good launch does not count as a failure.
 7. **Writes the configs**, keeping what you have (`.bak` backups). A config file that cannot be parsed is
    copied to `<file>.invalid` (a warning names it) before the setup starts it fresh; later merges do not touch
    that copy.
@@ -77,8 +79,9 @@ remove it yourself).
    - **No timeouts** on model requests (OpenCode request, header and chunk timeouts at the maximum).
 8. Writes the **`opencode` wrapper** in `~/.local/bin` (Windows: `opencode.cmd`), first on PATH. It starts
    llama-swap on `127.0.0.1:8090` when the first OpenCode session starts and unloads the model and stops
-   llama-swap when the last one ends, and waits (up to 5 s) until llama-swap is gone, so a session started right
-   then gets a fresh one. A file there without the line `# ai-coding-setup wrapper` (your own wrapper or a
+   llama-swap when the last one ends. A session started while the last one is stopping gets a fresh llama-swap:
+   on Linux the stopping session waits (up to 5 s) until llama-swap is gone; on Windows starting and stopping share
+   one gate (a named mutex), so the new session waits until the old one has stopped llama-swap. A file there without the line `# ai-coding-setup wrapper` (your own wrapper or a
    symlink) is never overwritten; the setup prints how to switch instead. Only an old npm link (a symlink into a
    `node_modules` folder) is replaced by the wrapper. On Linux the line
    `export PATH="$HOME/.local/bin:$PATH"  # ai-coding-setup PATH` is moved to the end of an existing `~/.bashrc`
@@ -91,7 +94,9 @@ remove it yourself).
    - Rerun with another style: the style plugins the setup installed earlier and you no longer pick are removed
      (remembered in `style.conf` / `style.txt`). Plugins you installed yourself are left alone. caveman's
      uninstaller cannot be limited to one agent, so it runs with an empty home folder and sees only OpenCode's
-     config folder: Claude Code, Codex, Copilot and other agents keep their caveman.
+     config folder (your `OPENCODE_CONFIG_DIR` if set, on Windows else `XDG_CONFIG_HOME\opencode`, where the
+     caveman installer put it): Claude Code, Codex, Copilot and other agents keep their caveman. If that fails,
+     the setup warns; `npx -y github:JuliusBrussee/caveman -- --uninstall` would remove it from every agent.
 10. Installs **Cartographer** and **review-report** as OpenCode skills (plus `uv` to run Cartographer).
 11. Creates the **workflow helper** (both with `--workflow both`), and optionally runs it for the projects you name:
    - BMAD: **`bmad-init [dir]`** installs BMAD Method v7 (method module, OpenCode) into a project.

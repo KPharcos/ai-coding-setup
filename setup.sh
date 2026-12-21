@@ -181,7 +181,7 @@ strata_fallback() {
   done
   read -r -a PICKS <<<"${PICKS[*]}"
 }
-CHOICES="$CONF_DIR/choices.conf"; LAST_STYLE=""; LAST_WORKFLOW=""; LAST_MODELS=""
+CHOICES="$CONF_DIR/choices.conf"; LAST_STYLE=""; LAST_WORKFLOW=""; LAST_MODELS=""; LAST_PENDING=""  # pending: Strata launch failed
 # shellcheck disable=SC1090
 [ -f "$CHOICES" ] && . "$CHOICES"
 step "Models for this machine"
@@ -216,8 +216,8 @@ find_row "$REC_STRONG"; WEAK=0; [ "$R_CTX" -lt 65536 ] && WEAK=1
 known() { find_row "$1"; }
 DEF_PICKS="$REC_STRONG${REC_FAST:+ $REC_FAST}"
 # Earlier models stay the default; with --mode only those listed for that mode.
-KEEP=""; for id in $LAST_MODELS; do known "$id" && { [ -z "$HW_MODE" ] || [[ " ${IDS[*]:-} " == *" $id "* ]]; } && KEEP="$KEEP $id"; done
-[ -n "$KEEP" ] && { DEF_PICKS="${KEEP# }"; info "Last time: $DEF_PICKS (Enter keeps them, nothing new to download)"; }
+KEEP=""; for id in $LAST_MODELS $LAST_PENDING; do known "$id" && { [ -z "$HW_MODE" ] || [[ " ${IDS[*]:-} " == *" $id "* ]]; } && KEEP="$KEEP $id"; done
+[ -n "$KEEP" ] && { DEF_PICKS="${KEEP# }"; info "Last time: $DEF_PICKS (Enter keeps them$([ -n "$LAST_PENDING" ] && echo "; still to download: $LAST_PENDING" || echo ', nothing new to download'))"; }
 PICKS=()
 if [ -n "$MODEL_OVERRIDE" ]; then
   for id in ${MODEL_OVERRIDE//,/ }; do
@@ -324,8 +324,8 @@ ok "Node.js $(node -v), npm $(npm -v)"
 
 # ----------------------------------------------------------------- OpenCode ---
 step "OpenCode"
-# The real OpenCode: anything outside ~/.local/bin, dirs compared resolved (its own link not followed); npm per user: $DATA_DIR/npm.
-oc_real() { local p b; b=$(cd "$BIN_DIR" 2>/dev/null && pwd -P); for p in "$DATA_DIR/npm/bin/opencode" $(type -ap opencode); do [ "$(cd "$(dirname "$p")" 2>/dev/null && pwd -P)" != "$b" ] && [ -x "$p" ] && { echo "$p"; return; }; done; }
+# The real OpenCode: outside ~/.local/bin (dirs resolved, its own link not followed), not our wrapper; npm per user: $DATA_DIR/npm.
+oc_real() { local p b; b=$(cd "$BIN_DIR" 2>/dev/null && pwd -P); for p in "$DATA_DIR/npm/bin/opencode" $(type -ap opencode); do [ "$(cd "$(dirname "$p")" 2>/dev/null && pwd -P)" != "$b" ] && [ -x "$p" ] && ! grep -qsF "$WRAP_MARK" "$p" && { echo "$p"; return; }; done; }
 oc_v2() { OC_REAL=$(oc_real); [ -n "$OC_REAL" ] && grep -qE '^(opencode )?v?2\.' <<<"$("$OC_REAL" --version 2>/dev/null)"; }
 # V2 lives in @opencode/cli (opencode-ai is legacy V1); pinned to the major so a V3 cannot break the setup.
 # Runs, not just exists: npm 12+ skips install scripts by default, which leaves a dead 'opencode' shim.
@@ -409,16 +409,16 @@ for id in "${PICKS[@]}"; do
   find_row "$id"
   info "$id ($R_SIZE GB, $R_ENGINE)"
   # Strata fetches its engine and model on the first launch: start it once now, then stop it. Not again on a
-  # rerun (a launch would restart a running engine); a failed launch is not saved, so the next run tries again.
+  # rerun (a launch would restart a running engine). A failed launch stays a default pick (LAST_PENDING) and is retried.
   if [ "$R_ENGINE" = strata ]; then [[ " $LAST_MODELS " == *" $id "* ]] || { "$STRATA" launch --family "${R_HF%%:*}" --model "${R_HF#*:}" --yes --no-tui \
-      && "$STRATA" launch --stop >/dev/null || { warn "Strata could not start $id; the first OpenCode request will try again."; FAILED="$FAILED $id"; continue; }; }
+      && { "$STRATA" launch --stop >/dev/null || true; } || { warn "Strata could not start $id; the first OpenCode request will try again."; FAILED="$FAILED $id"; continue; }; }
   else
     "$LC_DIR/llama" download -hf "$R_HF" --no-mmproj || die "Could not download $id ($R_HF)."
   fi
   ok "$id ready"
 done
 ALL_MODELS="$LAST_MODELS"; for id in "${PICKS[@]}"; do [[ " $ALL_MODELS $FAILED " == *" $id "* ]] || ALL_MODELS="$ALL_MODELS $id"; done
-printf 'LAST_STYLE=%q\nLAST_WORKFLOW=%q\nLAST_MODELS=%q\n' "$STYLE" "$WORKFLOW" "${ALL_MODELS# }" >"$CHOICES"
+PENDING=""; for id in $LAST_PENDING $FAILED; do [[ " $ALL_MODELS $PENDING " == *" $id "* ]] || PENDING="$PENDING $id"; done; printf 'LAST_STYLE=%q\nLAST_WORKFLOW=%q\nLAST_MODELS=%q\nLAST_PENDING=%q\n' "$STYLE" "$WORKFLOW" "${ALL_MODELS# }" "${PENDING# }" >"$CHOICES"
 
 # ---------------------------------------------------- llama-swap + OpenCode ---
 step "llama-swap and OpenCode config"
@@ -455,7 +455,7 @@ else
   # The paths go into '...' in the template: escape ' and quote the replacement (bash 5.2 would expand & in it).
   sq() { printf '%s' "${1//\'/\'\\\'\'}"; }; t=$(cat "$SRC_DIR/opencode-wrapper.sh")
   t=${t//@OPENCODE@/"$(sq "$OC_REAL")"}; t=${t//@LLAMA_SWAP@/"$(sq "$BIN_DIR/llama-swap")"}; t=${t//@CONFIG@/"$(sq "$LS_CONFIG")"}
-  rm -f "$OC_WRAPPER"; printf '%s\n' "$t" >"$OC_WRAPPER"; chmod +x "$OC_WRAPPER"
+  printf '%s\n' "$t" >"$OC_WRAPPER"; chmod +x "$OC_WRAPPER"
   ok "Wrapper created: $OC_WRAPPER (starts llama-swap on $SWAP_URL, stops it with the last session)"
 fi
 
@@ -474,8 +474,8 @@ for e in $STYLE_OLD; do
       MODE=oc-plugin REMOVE=1 CFG_FILE="$OC_CONFIG" PLUGIN="@dietrichgebert/ponytail" node "$CFG_JS" || warn "Could not remove ponytail from $OC_CONFIG." ;;
     # caveman's uninstaller cannot be limited to one agent: env -i and an empty HOME hide all but our OpenCode dir.
     oc:caveman) info "Removing $e (no longer picked)"; mkdir -p "$DATA_DIR/no-claude"
-      env -i PATH="$PATH" HOME="$DATA_DIR/no-claude" OPENCODE_CONFIG_DIR="$(dirname "$OC_CONFIG")" npm_config_allow_git=root npx -y "github:JuliusBrussee/caveman#$CAVEMAN_REF" -- --uninstall --non-interactive </dev/null >/dev/null 2>&1 \
-      || warn "Could not remove caveman. Run: npx -y github:JuliusBrussee/caveman -- --uninstall" ;;
+      env -i PATH="$PATH" HOME="$DATA_DIR/no-claude" OPENCODE_CONFIG_DIR="${OPENCODE_CONFIG_DIR:-$(dirname "$OC_CONFIG")}" npm_config_allow_git=root npx -y "github:JuliusBrussee/caveman#$CAVEMAN_REF" -- --uninstall --non-interactive </dev/null >/dev/null 2>&1 \
+      || warn "Could not remove caveman from OpenCode. 'npx -y github:JuliusBrussee/caveman -- --uninstall' removes it from every agent." ;;
   esac
 done
 echo "$STYLE_WANT" >"$STYLE_STATE"

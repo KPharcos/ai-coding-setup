@@ -12,7 +12,7 @@ review: quick
 review_source: pinned
 lenses_ran: [quick]
 review_loop_iteration: 0
-followup_review_recommended: true
+followup_review_recommended: false
 context:
   - CLAUDE.md
   - docs/CODEBASE_MAP.md
@@ -120,12 +120,12 @@ Out of scope, not changed:
 - Tests for the real download loop (only a failing Strata pre-launch is covered, F2).
 
 Done as planned:
-- F8: caveman v5.1.0 `installer/install.js` and `installer/lib` read `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, `GEMINI_CLI_HOME`, `HERMES_HOME`, `OPENCLAW_WORKSPACE`, `CAVEMAN_HOME`, `XDG_CONFIG_HOME`, `APPDATA`, `LOCALAPPDATA` (JetBrains roots) and `os.homedir()` (Context7 grep-code). setup.ps1 points all of them, `USERPROFILE` and `HOME` at `no-claude`, sets `OPENCODE_CONFIG_DIR`, and restores every value after.
-- F3: a dangling symlink at the wrapper path counts as existing (kept with the notice); the write `rm -f`s first, so it never writes through a link.
+- F8: caveman v5.1.0 `installer/install.js` and `installer/lib` read `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, `GEMINI_CLI_HOME`, `HERMES_HOME`, `OPENCLAW_WORKSPACE`, `CAVEMAN_HOME`, `XDG_CONFIG_HOME`, `APPDATA`, `LOCALAPPDATA` (JetBrains roots), `os.homedir()`, and in `installer/lib/provider-skills.js` `GROK_HOME`, `CONTINUE_GLOBAL_DIR`, `AIDER_DESK_HOME_DIR`, `IFLOW_HOME`, `CRUSH_SKILLS_DIR` (the first pass missed these five; found by grepping `env\.[A-Z_]+` over `installer/`). setup.ps1 points all of them, `USERPROFILE` and `HOME` at `no-claude`, sets `OPENCODE_CONFIG_DIR` to where the install put caveman (the user's value, else `XDG_CONFIG_HOME\opencode`, else the `opencode.json` dir; Linux: the user's value, else the `opencode.json` dir), and restores every value after. These names come from v5.1.0's source; a caveman bump must recheck them.
+- F3: a dangling symlink at the wrapper path counts as existing (kept with the notice). Only the npm link is removed; a symlink to a marked wrapper is written through and stays a link.
 - F6: `sed -i --follow-symlinks`, so a symlinked rc stays a link; `$a\` adds a missing final newline before our line.
 - F1 (ps1): the trailing separator trim covers `\` and `/`, so the check also runs under pwsh on Linux.
 
-Known side effect (F2): a failed Strata id is left out of `LAST_MODELS`, so with other earlier ids saved, a rerun's default picks (`KEEP`) leave it out and `STRONG` may move to another model; picking it again (or `--model`) pre-launches it.
+- F2 (second review): a failed Strata id is saved as pending (`LAST_PENDING` / `pending`): a default pick (joins `KEEP` / `$keep`, so `STRONG` stays), not counted as downloaded, pending until a launch works. A failing `launch --stop` alone is not a failure (setup.sh now matches setup.ps1).
 Known side effect (F8, Linux): `env -i` also drops proxy variables (`HTTPS_PROXY`) and `~/.npmrc` is not read under the empty HOME, so behind a proxy the uninstall may fail; it warns, as before.
 
 Review patches (2026-12-21):
@@ -148,6 +148,19 @@ Review patches (2026-12-21):
   - `[medium]` `[patch]` the rc file is rewritten on every run (new inode, breaks hard links, fails silently on a read-only rc) — patched: rewritten only when its last non-blank line is not ours, plus an inode check.
   - `[low]` `[patch]` CODEBASE_MAP describes the Linux-only npm-link and quoting fixes under `opencode-wrapper.ps1` — patched: moved to the Linux wrapper text, marked Linux only.
   - `[low]` `[reject]` the F8 Windows environment swap has no `try/finally` — only an interrupted run in a dot-sourced session keeps the swapped values; `$ErrorActionPreference = 'Continue'` keeps `Run` from throwing, and `try/finally` adds structure for an unlikely case.
+
+### 2026-12-21 — Review pass (follow-up)
+- verdicts: 9 findings — high 0, medium 4, low 4, false 1, maybe-false 0
+- findings:
+  - `[medium]` `[patch]` F8 Windows env list misses `GROK_HOME`, `CONTINUE_GLOBAL_DIR`, `AIDER_DESK_HOME_DIR`, `IFLOW_HOME`, `CRUSH_SKILLS_DIR` (caveman v5.1.0 provider-skills.js:11-53, checked with Context7) — patched: all five point at the empty dir; the Implementation Notes list is corrected.
+  - `[low]` `[patch]` the uninstall forces `OPENCODE_CONFIG_DIR` while the install used the user's `OPENCODE_CONFIG_DIR` / `XDG_CONFIG_HOME` (install.js:1542-1551), so caveman could stay — patched: same precedence as the install, with checks.
+  - `[low]` `[patch]` the failure warning told the user to run a command that removes caveman from every agent — patched: the warning says so.
+  - `[medium]` `[patch]` F2 with two saved models: the failed Strata id left the default picks and the default model moved (setup.sh:219-220) — patched: saved as pending in both ports, still a default pick, not counted as downloaded, retried until a launch works. Patch rather than plan loopback: a few lines per port, no interface change, and the F2 row already states the outcome.
+  - `[low]` `[patch]` setup.sh marked a model failed when only `launch --stop` failed; setup.ps1 did not — patched: a failing stop is ignored in both.
+  - `[medium]` `[patch]` the Windows wrapper still had the start-during-stop race while comment and README said it was fixed — patched: a named mutex gate, with a pwsh check that failed on the old wrapper.
+  - `[false]` `[reject]` the health poll can take 55 s if `/health` hangs — a timed-out curl exits non-zero, so `|| break` leaves the loop at once; measured against a silent socket: 1 iteration, 1.0 s.
+  - `[medium]` `[patch]` `oc_real` returned a symlink to the wrapper from another PATH folder, so the wrapper would run itself — patched: a candidate carrying the wrapper marker is skipped, with a check.
+  - `[low]` `[patch]` the new `rm -f` replaced a user's symlink to a marked wrapper with a plain file — patched: removed, with a check that the link stays.
 
 ## Design Notes
 
@@ -174,38 +187,34 @@ t=${t//@OPENCODE@/"$(sq "$OC_REAL")"}
 
 Status: built
 
-Summary: fixed the review report's open points F1-F10 in both installer ports, the wrappers and merge-config.js. Each fix has an offline check in `tests/check.sh`, and both scripts stay under 600 lines.
+Summary: fixed the review report's open points F1-F10 in both installer ports, the wrappers and merge-config.js, then patched the findings of two review passes. Both scripts stay under 600 lines.
 
 Files changed:
 - `setup.sh`, `setup.ps1`:
-  - F1: path-safe `oc_real` / `Get-OcReal`.
-  - F2: a failed Strata pre-launch is not saved.
-  - F3: an old npm link at the wrapper path is replaced (Linux).
-  - F4: the Linux wrapper escapes its paths.
-  - F6: rc line order.
-  - F8: the caveman uninstall runs in an isolated environment.
-  - F10: Strata is pinned (installer and feed).
-- `opencode-wrapper.sh`, `opencode-wrapper.ps1`: F5, cleanup waits until llama-swap is gone.
-- `merge-config.js`:
-  - F7: removes the old Ollama provider.
-  - F9: keeps an unparseable original as `.invalid`, closing the deferred `.bak` item.
-- `tests/check.sh`: F1-F10 checks.
+  - F1: `oc_real` / `Get-OcReal` never pick the wrapper.
+  - F2: a failed Strata pre-launch is saved as pending and retried.
+  - F3, F4 (Linux): an old npm link at the wrapper path is replaced; wrapper paths are escaped.
+  - F6 (Linux): rc line order.
+  - F8: the caveman uninstall sees only the OpenCode config folder.
+  - F10: Strata installer and download feed pinned.
+- `opencode-wrapper.sh`: F5, cleanup waits until llama-swap is gone.
+- `opencode-wrapper.ps1`: F5, the same guarantee through a named mutex gate.
+- `merge-config.js`: F7 removes the old Ollama provider; F9 keeps an unparseable original as `.invalid`.
+- `tests/check.sh`: checks for every fix.
 - `README.md`, `docs/CODEBASE_MAP.md`: documentation.
 
-Review findings breakdown: 5 patches applied (3 medium, 2 low), 0 deferred. 2 rejected:
-- the junction case of `Get-OcReal` (rare, and the fix adds complexity);
-- `try/finally` around the F8 environment swap (only an interrupted dot-sourced run is affected).
+Review findings breakdown (this follow-up pass): 8 patches applied (4 medium, 4 low), 0 deferred. 1 rejected: the "55 s if `/health` hangs" claim (false: a timed-out curl ends the loop, measured 1.0 s). The earlier pass (5 patches, 2 rejected) is in the triage log.
 
-Follow-up review recommendation: true. 3 medium patches were applied (0 high). They are verified only by offline checks: the Windows `STRATA_FEED` / `Get-OcReal` / F8 environment paths have not run on real Windows PowerShell 5.1.
+Follow-up review recommendation: false. This pass patched no `high` finding.
 
 Verification:
-- `tests/check.sh` (shellcheck and pwsh): all checks pass.
-- `tests/smoke.sh`: 5/5 pass.
+- `tests/check.sh` (shellcheck and pwsh): all 103 checks pass.
+- `tests/smoke.sh`: all pass.
 - `setup.sh --dry-run --simulate 31,8,600`: still `qwen4-35b-a3b-compact qwen3.5-9b-q4`.
 - Line counts: 599 / 599.
 
 Residual risks:
-- Windows behaviour is checked only under pwsh on Linux.
-- F2 side effect: the default model can move after a failed Strata launch.
+- Windows behaviour, the mutex gate included, is checked only under pwsh on Linux, never on Windows PowerShell 5.1.
+- With `--mode` filtering out a pending model, the "still to download" message still names it.
 - F8 on Linux: `env -i` drops proxy settings for the uninstall.
 - Out-of-scope items are listed in Implementation Notes.

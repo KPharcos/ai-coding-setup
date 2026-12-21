@@ -202,9 +202,9 @@ function Resolve-Strata([string[]]$Picks) {
     return ,$new
 }
 # The last run's picks are the defaults, so a rerun (also with -Yes) keeps them and downloads nothing new.
-$choicesFile = Join-Path $DataDir 'choices.json'; $last = [pscustomobject]@{ style = ''; workflow = ''; models = '' }
+$choicesFile = Join-Path $DataDir 'choices.json'; $last = [pscustomobject]@{ style = ''; workflow = ''; models = ''; pending = '' }
 if (Test-Path -LiteralPath $choicesFile) { try { $last = Get-Content -LiteralPath $choicesFile -Raw | ConvertFrom-Json } catch {} }
-$lastIds = @("$($last.models)" -split '\s+' | Where-Object { $_ }); $Refused = @(); $failed = @()
+$lastIds = @("$($last.models)" -split '\s+' | Where-Object { $_ }); $Refused = @(); $failed = @(); $lastPending = @("$($last.pending)" -split '\s+' | Where-Object { $_ })  # pending: Strata launch failed
 Step 'Models for this machine'
 if ($Mode) { Info "Only $Mode models (-Mode $Mode)" }
 Info ('{0,-4} {1,-24} {2,-9} {3,-8} {4,6} {5,5}  {6}' -f '#', 'Model', 'Engine', 'Runs on', 'GB', 'Ctx', 'Fit')
@@ -237,8 +237,8 @@ Write-Host "    Recommended: $RecStrong$(if ($RecFast) { " + $RecFast" })" -Fore
 if ($RamGB -lt 7 -and $VramGB -lt 5.5) { Warn 'Under 8 GB of memory only tiny models run: agent work is limited (small, single-file tasks).' }
 $Weak = [int](Find-Row $RecStrong).ctx -lt 65536
 $DefPicks = @($RecStrong); if ($RecFast) { $DefPicks += $RecFast }  # earlier models win below; with -Mode only those listed for it
-$keep = @($lastIds | Where-Object { (Find-Row $_) -and (-not $Mode -or $Ids.Contains($_)) })
-if ($keep.Count) { $DefPicks = $keep; Info "Last time: $($keep -join ' ') (Enter keeps them, nothing new to download)" }
+$keep = @(@($lastIds) + @($lastPending) | Where-Object { (Find-Row $_) -and (-not $Mode -or $Ids.Contains($_)) })
+if ($keep.Count) { $DefPicks = $keep; Info "Last time: $($keep -join ' ') (Enter keeps them$(if ($lastPending.Count) { "; still to download: $($lastPending -join ' ')" } else { ', nothing new to download' }))" }
 $Picks = @()
 foreach ($id in @($Model | ForEach-Object { $_ -split ',' } | Where-Object { $_ })) {
     if (-not (Find-Row $id)) {
@@ -408,14 +408,14 @@ foreach ($id in $Picks) {
     $r = Find-Row $id; $fm = $r.hf -split ':'
     Info "$id ($($r.size_gb) GB, $($r.engine))"
     if ($r.engine -eq 'strata') {
-        # Strata fetches its engine and model on the first launch: start it once now, then stop it (not on a rerun: that would restart a running engine; a failed launch is not saved, so the next run tries again).
+        # Strata fetches its engine and model on the first launch: start it once now, then stop it (not on a rerun: that would restart a running engine). A failed launch stays a default pick (pending) and is retried.
         if ($lastIds -contains $id) {} elseif ((Run $Strata @('launch', '--family', $fm[0], '--model', $fm[1], '--yes', '--no-tui')) -eq 0) { Run $Strata @('launch', '--stop') -Quiet | Out-Null }
         else { Warn "Strata could not start $id; the first OpenCode request will try again."; $failed += $id; continue }
     } elseif ((Run (Join-Path $LcDir 'llama.exe') @('download', '-hf', $r.hf, '--no-mmproj')) -ne 0) { Die "Could not download $id ($($r.hf))." }
     Ok "$id ready"
 }
-$allModels = @(@($lastIds) + @($Picks | Where-Object { $failed -notcontains $_ }) | Select-Object -Unique)
-Write-Utf8NoBom $choicesFile ([ordered]@{ style = $Style; workflow = $Workflow; models = ($allModels -join ' ') } | ConvertTo-Json)
+$allModels = @(@($lastIds) + @($Picks | Where-Object { $failed -notcontains $_ }) | Select-Object -Unique); $pending = @(@($lastPending) + @($failed) | Where-Object { $allModels -notcontains $_ } | Select-Object -Unique)
+Write-Utf8NoBom $choicesFile ([ordered]@{ style = $Style; workflow = $Workflow; models = ($allModels -join ' '); pending = ($pending -join ' ') } | ConvertTo-Json)
 
 # ==================================================== llama-swap + OpenCode ===
 Step 'llama-swap and OpenCode config'
@@ -471,12 +471,12 @@ foreach ($e in $styleOld) {
     } elseif ($e -eq 'oc:caveman') {
         Info "Removing $e (no longer picked)"
         # caveman's uninstaller cannot be limited to one agent: each agent home it reads (v5.1.0) is an empty dir but ours (restored after).
-        $empty = Join-Path $DataDir 'no-claude'; New-Item -ItemType Directory -Force -Path $empty | Out-Null; $set = @{ OPENCODE_CONFIG_DIR = (Split-Path $OcConfig); npm_config_allow_git = 'root' }; $saved = @{}
-        foreach ($n in 'USERPROFILE', 'HOME', 'CLAUDE_CONFIG_DIR', 'XDG_CONFIG_HOME', 'APPDATA', 'LOCALAPPDATA', 'CODEX_HOME', 'COPILOT_HOME', 'GEMINI_CLI_HOME', 'HERMES_HOME', 'OPENCLAW_WORKSPACE', 'CAVEMAN_HOME') { $set[$n] = $empty }
+        $empty = Join-Path $DataDir 'no-claude'; New-Item -ItemType Directory -Force -Path $empty | Out-Null; $saved = @{}; $set = @{ npm_config_allow_git = 'root'; OPENCODE_CONFIG_DIR = $(if ($env:OPENCODE_CONFIG_DIR) { $env:OPENCODE_CONFIG_DIR } elseif ($env:XDG_CONFIG_HOME) { Join-Path $env:XDG_CONFIG_HOME 'opencode' } else { Split-Path $OcConfig }) }  # where caveman installed it
+        foreach ($n in 'USERPROFILE', 'HOME', 'CLAUDE_CONFIG_DIR', 'XDG_CONFIG_HOME', 'APPDATA', 'LOCALAPPDATA', 'CODEX_HOME', 'COPILOT_HOME', 'GEMINI_CLI_HOME', 'HERMES_HOME', 'OPENCLAW_WORKSPACE', 'CAVEMAN_HOME', 'GROK_HOME', 'CONTINUE_GLOBAL_DIR', 'AIDER_DESK_HOME_DIR', 'IFLOW_HOME', 'CRUSH_SKILLS_DIR') { $set[$n] = $empty }
         foreach ($n in @($set.Keys)) { $saved[$n] = [Environment]::GetEnvironmentVariable($n); Set-Item "Env:$n" $set[$n] }
         $c = Run 'npx.cmd' @('-y', "github:JuliusBrussee/caveman#$CavemanRef", '--', '--uninstall', '--non-interactive') -Quiet
         foreach ($n in @($saved.Keys)) { if ($saved[$n]) { Set-Item "Env:$n" $saved[$n] } else { Remove-Item "Env:$n" -ErrorAction SilentlyContinue } }
-        if ($c -ne 0) { Warn 'Could not remove caveman. Run: npx -y github:JuliusBrussee/caveman -- --uninstall' }
+        if ($c -ne 0) { Warn "Could not remove caveman from OpenCode. 'npx -y github:JuliusBrussee/caveman -- --uninstall' removes it from every agent." }
     }
 }
 Write-Utf8NoBom $styleState ($styleWant -join ' ')
