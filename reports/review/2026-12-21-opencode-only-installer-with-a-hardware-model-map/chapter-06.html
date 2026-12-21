@@ -1,0 +1,905 @@
+<!doctype html>
+<html lang="en" data-theme="light" data-notes="margin" data-diff="unified" data-report-id="opencode-only-installer-with-a-hardware-model-map-feb38312">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>6. Writing the configs: llama-swap entries and the OpenCode provider · OpenCode-only installer with a hardware model map</title>
+<script>
+// Apply theme before first paint to avoid a flash. Mirrors report.js logic.
+(function(){try{var d=document.documentElement,t=localStorage.getItem('review-report-theme');if(!t){t=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'}d.dataset.theme=t;var n=localStorage.getItem('review-report-notes');if(n==='inline'||n==='margin'){d.dataset.notes=n}var f=localStorage.getItem('review-report-diff');if(f==='split'||f==='unified'){d.dataset.diff=f}}catch(e){}})();
+</script>
+<link id="hljs-light" rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.12.0/styles/github.min.css" integrity="sha384-eFTL69TLRZTkNfYZOLM+G04821K1qZao/4QLJbet1pP4tcF+fdXq/9CdqAbWRl/L" crossorigin="anonymous">
+<link id="hljs-dark" rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.12.0/styles/github-dark.min.css" integrity="sha384-wH75j6z1lH97ZOpMOInqhgKzFkAInZPPSPlZpYKYTOqsaizPvhQZmAtLcPKXpLyH" crossorigin="anonymous" disabled>
+<style>/* review-report page styles. Light is the default token set; dark overrides under [data-theme="dark"].
+   Diff colors follow GitHub's palette; every text/background pair meets WCAG AA. */
+:root {
+  --bg: #ffffff; --fg: #1f2328; --muted: #59636e; --border: #d0d7de; --surface: #f6f8fa; --link: #0969da;
+  --add-bg: #dafbe1; --add-num-bg: #aceebb; --del-bg: #ffebe9; --del-num-bg: #ffcecb; --hunk-bg: #ddf4ff; --hunk-fg: #0550ae;
+  --callout-bg: #fff8c5; --callout-border: #d4a72c; --code-bg: #f6f8fa; --add-fg: #1a7f37; --del-fg: #cf222e;
+  --marker-bg: #d4a72c; --marker-fg: #1f2328;
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+}
+[data-theme="dark"] {
+  --bg: #0d1117; --fg: #e6edf3; --muted: #9198a1; --border: #30363d; --surface: #161b22; --link: #4493f8;
+  --add-bg: #12261e; --add-num-bg: #1f4a2c; --del-bg: #2d1418; --del-num-bg: #5a2226; --hunk-bg: #121d2f; --hunk-fg: #79c0ff;
+  --callout-bg: #272115; --callout-border: #9e6a03; --code-bg: #161b22; --add-fg: #3fb950; --del-fg: #f85149;
+  --marker-bg: #d29922; --marker-fg: #0d1117;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.55 var(--font); }
+a { color: var(--link); }
+code, pre { font-family: var(--mono); font-size: 13px; }
+p code, li code, .callout code, .intro code { background: var(--code-bg); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; }
+pre { background: var(--code-bg); border: 1px solid var(--border); border-radius: 6px; padding: 12px; overflow: auto; }
+.muted { color: var(--muted); }
+dl.glossary { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; }
+dl.glossary dt { font-family: var(--mono); font-size: 13px; font-weight: 600; }
+dl.glossary dd { margin: 0; }
+
+.layout { display: grid; grid-template-columns: 280px minmax(0, 1fr); min-height: 100vh; }
+.sidebar { position: sticky; top: 0; height: 100vh; overflow: auto; padding: 16px; border-right: 1px solid var(--border); background: var(--surface); }
+.sidebar h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 20px 0 8px; }
+.toc, .file-index ul { list-style: none; margin: 0; padding: 0; }
+.toc li, .file-index li { margin: 4px 0; font-size: 14px; }
+.toc a, .file-index a { text-decoration: none; }
+.toc a:hover, .file-index a:hover { text-decoration: underline; }
+.file-index li { display: flex; gap: 6px; align-items: baseline; }
+/* Long paths share a prefix and differ at the end, so the ellipsis goes at the start: the box is
+   right-to-left, which moves the clipped side; the <bdi> around the path keeps it reading left to right. */
+.file-index a { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 12px; direction: rtl; text-align: left; }
+.file-index .add { color: var(--add-fg); font-size: 12px; }
+.file-index .del { color: var(--del-fg); font-size: 12px; }
+#theme-toggle, #notes-toggle, #diff-toggle { font: inherit; font-size: 12px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--fg); cursor: pointer; }
+
+main { padding: 24px 40px 80px; max-width: 1400px; }
+.report-header h1 { margin: 0 0 4px; font-size: 26px; }
+.report-header .coverage { margin: 6px 0 0; color: var(--muted); font-size: 13px; }
+.report-header .target { margin: 0; color: var(--muted); font-family: var(--mono); font-size: 13px; }
+section { margin-top: 40px; }
+h2 { font-size: 20px; border-bottom: 1px solid var(--border); padding-bottom: 6px; margin: 0 0 12px; }
+.intro { margin-bottom: 16px; }
+.diagram { margin: 16px 0; }
+/* Its own row above the diagram, right-aligned, so it never covers part of the drawing. */
+.diagram-size { display: block; margin: 0 0 4px auto; font: inherit; font-size: 12px; padding: 2px 8px;
+  border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--fg); cursor: pointer; }
+.diagram-size[hidden] { display: none; }
+.diagram.full pre.mermaid { overflow-x: auto; } /* full size: the diagram keeps its width and the box scrolls */
+.diagram pre.mermaid { background: var(--surface); text-align: center; }
+/* Nodes marked `new` or `changed` keep their light green and yellow fills in both themes, so their
+   text stays dark. Mermaid's dark theme would make it light and almost invisible on those fills. */
+pre.mermaid g.node.new .nodeLabel, pre.mermaid g.node.changed .nodeLabel { color: #1f2328 !important; }
+pre.mermaid g.node.new text, pre.mermaid g.node.changed text { fill: #1f2328 !important; }
+figcaption { color: var(--muted); font-size: 14px; margin-top: 6px; }
+
+.file { border: 1px solid var(--border); border-radius: 6px; margin: 16px 0; overflow: clip; }
+.file-header { display: flex; align-items: center; gap: 10px; padding: 8px 12px; background: var(--surface); border-bottom: 1px solid var(--border);
+  position: sticky; top: 0; z-index: 6; } /* stays on screen while its file scrolls past, so Viewed is always one click away */
+.file-header .path { font-family: var(--mono); font-size: 13px; flex: 1; }
+.status { font-size: 11px; text-transform: uppercase; padding: 1px 6px; border-radius: 10px; border: 1px solid var(--border); color: var(--muted); }
+.status.added { color: var(--add-fg); border-color: var(--add-fg); }
+.status.deleted { color: var(--del-fg); border-color: var(--del-fg); }
+/* Only the code column scrolls, and only sideways. A box with overflow-x: auto would also scroll vertically
+   on the slightest overflow and capture the mouse wheel, so the vertical axis is pinned to hidden. */
+.file-body { overflow: visible; }
+
+table.diff { width: 100%; border-collapse: collapse; table-layout: fixed; }
+table.diff td { padding: 0 8px; vertical-align: top; white-space: pre; line-height: 20px; }
+table.diff col.num { width: 52px; }
+table.diff.split col.num { width: 44px; }
+table.diff td.num { text-align: right; color: var(--muted); user-select: none; font-family: var(--mono); font-size: 12px; }
+table.diff td.code { white-space: pre-wrap; word-break: break-word; }
+table.diff td.code code { background: none; border: 0; padding: 0; font-size: 13px; }
+tr.hunk-header td { background: var(--hunk-bg); color: var(--hunk-fg); font-family: var(--mono); font-size: 12px; padding: 4px 8px; }
+tr.add td.code { background: var(--add-bg); }
+tr.add td.num, tr.del td.num, table.diff.split td.num.add, table.diff.split td.num.del { color: var(--fg); } /* --muted fails AA on the tinted cells */
+tr.add td.num { background: var(--add-num-bg); }
+tr.del td.code { background: var(--del-bg); }
+tr.del td.num { background: var(--del-num-bg); }
+tr.add td.code::before { content: "+"; color: var(--muted); margin-right: 6px; }
+tr.del td.code::before { content: "-"; color: var(--muted); margin-right: 6px; }
+tr.ctx td.code::before { content: " "; margin-right: 6px; }
+tr.comment td { padding: 8px 12px 8px 116px; background: var(--bg); white-space: normal; }
+.callout { border: 1px solid var(--callout-border); border-left-width: 4px; background: var(--callout-bg); border-radius: 6px; padding: 8px 12px; font-size: 14px; }
+.callout p { margin: 0 0 6px; } .callout p:last-child { margin: 0; }
+table.diff.split tr.comment td { padding-left: 56px; }
+table.diff.split td.add { background: var(--add-bg); }
+table.diff.split td.num.add { background: var(--add-num-bg); }
+table.diff.split td.del { background: var(--del-bg); }
+table.diff.split td.num.del { background: var(--del-num-bg); }
+table.diff.split td.empty { background: var(--surface); }
+.custom table { border-collapse: collapse; } .custom th, .custom td { border: 1px solid var(--border); padding: 4px 10px; text-align: left; }
+
+@media (max-width: 900px) {
+  .layout { grid-template-columns: 1fr; }
+  .sidebar { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--border); }
+  main { padding: 16px; }
+}
+
+/* Notes layout. data-notes on <html> is the user's choice (margin | inline); the page script
+   substitutes "below" for margin when the file block is too narrow or in split view. */
+.file-body { display: grid; grid-template-columns: minmax(0, 1fr); position: relative; }
+.file-body.has-margin { grid-template-columns: minmax(0, 1fr) 340px; }
+.diff-col { min-width: 0; overflow-x: auto; overflow-y: hidden; }
+.notes-col { display: none; position: relative; border-left: 1px solid var(--border); background: var(--surface); }
+.file-body.has-margin .notes-col { display: block; }
+.notes-col .note { position: absolute; left: 12px; right: 12px; display: flex; gap: 6px; align-items: flex-start; }
+.notes-col .note .callout, .notes-below .note .callout { flex: 1; min-width: 0; }
+.note-marker { display: inline-block; min-width: 18px; height: 18px; line-height: 18px; text-align: center; border-radius: 9px; background: var(--marker-bg); color: var(--marker-fg); font: 600 11px/18px var(--font); padding: 0 5px; vertical-align: middle; }
+td.code .note-marker { float: right; margin-left: 8px; cursor: pointer; }
+td.code .note-marker:hover { filter: brightness(1.15); }
+.note.active .callout { box-shadow: 0 0 0 2px var(--callout-border); }
+code.hint-target { cursor: default; }
+code.hint-target:hover { background: var(--callout-bg); border-radius: 3px; }
+.note .note-marker { flex: none; margin-top: 4px; }
+.notes-below { padding: 8px 12px 10px 60px; border-top: 1px solid var(--border); background: var(--surface); }
+.notes-below .note { margin: 6px 0; display: flex; gap: 6px; align-items: flex-start; }
+.notes-below .callout, .notes-col .callout { padding: 6px 10px; }
+td.code.note-anchor { box-shadow: inset 3px 0 0 var(--callout-border); }
+@media print {
+  /* Paper is white whatever the screen theme; the dark tokens would print grey on white. */
+  [data-theme="dark"] {
+    --bg: #ffffff; --fg: #1f2328; --muted: #59636e; --border: #d0d7de; --surface: #f6f8fa; --link: #0969da;
+    --add-bg: #dafbe1; --add-num-bg: #aceebb; --del-bg: #ffebe9; --del-num-bg: #ffcecb; --hunk-bg: #ddf4ff; --hunk-fg: #0550ae;
+    --callout-bg: #fff8c5; --callout-border: #d4a72c; --code-bg: #f6f8fa; --add-fg: #1a7f37; --del-fg: #cf222e;
+    --marker-bg: #d4a72c; --marker-fg: #1f2328;
+  }
+  .sidebar { display: none; }
+  .layout { display: block; }
+  .file-body.has-margin { grid-template-columns: 1fr; }
+  .notes-col { display: none !important; }
+}
+
+/* Paged reports: prev/next links and the current chapter in the sidebar. */
+.pager { display: flex; justify-content: space-between; gap: 16px; margin: 24px 0; font-size: 14px; }
+.pager a { text-decoration: none; }
+.toc li.current > a { font-weight: 600; }
+.chapter-list { padding-left: 20px; }
+.chapter-list li { margin: 10px 0; }
+.chapter-list .intro { margin: 2px 0 0; font-size: 14px; color: var(--muted); }
+.report-header h1 a { color: inherit; text-decoration: none; }
+
+/* Collapsed blocks: exclusion list under the title, excluded files in Other changes, the full file list on chapter pages. */
+details.excluded { margin: 6px 0 0; font-size: 13px; color: var(--muted); }
+details.excluded summary, details.all-files summary { cursor: pointer; }
+details.excluded ul { margin: 6px 0 0; padding-left: 18px; }
+details.file.excluded > summary { list-style: none; display: flex; align-items: center; gap: 10px; }
+details.file.excluded > summary::-webkit-details-marker { display: none; }
+details.file.excluded > summary::before { content: "▸"; color: var(--muted); }
+details.file.excluded[open] > summary::before { content: "▾"; }
+details.all-files { margin-top: 12px; font-size: 13px; color: var(--muted); }
+
+/* Viewed: a manual tick per file. The block folds to its header; the sidebar and the
+   progress rail show how much of the change has been looked at. */
+.sidebar-top { display: flex; flex-wrap: wrap; gap: 6px; }
+.file-header .viewed { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); cursor: pointer; user-select: none; }
+.file-header .viewed input { accent-color: var(--add-fg); width: 14px; height: 14px; margin: 0; }
+.file.is-viewed > .file-header { color: var(--muted); }
+.file.is-viewed > .file-header .path::before { content: "✓ "; color: var(--add-fg); }
+.file.is-viewed > .file-body { display: none; }
+.file-index li.is-viewed a { color: var(--muted); }
+.file-index li.is-viewed a::before { content: "✓ "; color: var(--add-fg); }
+.viewed-progress { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; font-size: 12px; color: var(--muted); }
+.viewed-progress .rail { flex: 1; height: 4px; border-radius: 2px; background: var(--border); overflow: hidden; }
+.viewed-progress .fill { height: 100%; width: 0; background: var(--add-fg); transition: width .2s ease; }
+.chapter-list .viewed-of { margin-left: 8px; font-size: 12px; color: var(--muted); }
+.chapter-list li.is-viewed > a { color: var(--muted); }
+.chapter-list li.is-viewed > a::before { content: "✓ "; color: var(--add-fg); }
+@media (prefers-reduced-motion: reduce) { .viewed-progress .fill { transition: none; } }
+
+/* Hint row: the notes for a hovered line, inserted under it so the code below moves down
+   rather than being covered. The gutter cell keeps the line-number columns aligned. */
+tr.hint-row td { padding: 4px 12px 8px 8px; background: var(--bg); white-space: normal; }
+tr.hint-row td.hint-gutter { background: var(--surface); padding: 0; }
+tr.hint-row .callout { box-shadow: 0 2px 8px rgba(0,0,0,.12); }
+tr.hint-row .callout + .callout { margin-top: 6px; }
+tr.hint-row.pinned .callout { border-left-width: 4px; }
+.notes-col .note { transition: transform .12s ease; }
+@media (prefers-reduced-motion: reduce) { .notes-col .note { transition: none; } }
+
+/* Covers: what a test file pins and what it leaves untested, shown before its diff. */
+.covers { display: flex; gap: 10px; align-items: baseline; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--callout-bg); font-size: 14px; }
+.covers p { margin: 0; }
+.covers-label { flex: none; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+.file.is-viewed > .covers { display: none; }
+
+/* Chapter progress: "3/5" beside a sidebar entry, a tick once every file in the chapter is viewed. */
+.toc li .chapter-progress { margin-left: 6px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.toc li.is-viewed > a { color: var(--muted); }
+.toc li.is-viewed > a::before { content: "✓ "; color: var(--add-fg); }
+.chapter .chapter-viewed { margin: -6px 0 12px; font-size: 13px; color: var(--muted); }
+.chapter.is-viewed .chapter-viewed { color: var(--add-fg); }
+.chapter.is-viewed .chapter-viewed::before { content: "✓ "; }
+</style>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar">
+  <div class="sidebar-top">
+    <button id="theme-toggle" type="button" title="Toggle light/dark">Theme</button>
+    <button id="notes-toggle" type="button" title="Notes beside the code, or inline between lines">Notes: margin</button>
+    <button id="diff-toggle" type="button" title="Unified diff, or old and new side by side; applies to every file">Diff: unified</button>
+  </div>
+  <ol class="toc">
+    <li><a href="index.html#overview">Overview</a></li>
+    <li><a href="index.html#key-terms">New terms</a></li>
+    <li><a href="index.html#how-to-test">How to test</a></li>
+    <li data-files="setup.sh|setup.ps1"><a href="chapter-01.html">1. Entry: flags, help and where the shared files come from</a><span class="chapter-progress"></span></li>
+    <li data-files="models.tsv|setup.sh|setup.ps1|tests/check.sh"><a href="chapter-02.html">2. Hardware, the catalog and the recommended picks</a><span class="chapter-progress"></span></li>
+    <li data-files="setup.sh|setup.ps1|tests/check.sh"><a href="chapter-03.html">3. Questions: style, workflow and several models</a><span class="chapter-progress"></span></li>
+    <li data-files="setup.sh|setup.ps1|tests/check.sh"><a href="chapter-04.html">4. Installing the engines: prerequisites, OpenCode, llama.cpp, llama-swap</a><span class="chapter-progress"></span></li>
+    <li data-files="setup.sh|setup.ps1|tests/check.sh"><a href="chapter-05.html">5. Strata, the default model and the downloads</a><span class="chapter-progress"></span></li>
+    <li class="current" data-files="setup.sh|setup.ps1|merge-config.js|tests/check.sh"><a href="chapter-06.html">6. Writing the configs: llama-swap entries and the OpenCode provider</a><span class="chapter-progress"></span></li>
+    <li data-files="setup.sh|setup.ps1|opencode-wrapper.sh|opencode-wrapper.ps1|tests/check.sh"><a href="chapter-07.html">7. The opencode wrapper: models start on demand, stop with the last session</a><span class="chapter-progress"></span></li>
+    <li data-files="setup.sh|setup.ps1|tests/check.sh|tests/smoke.sh"><a href="chapter-08.html">8. Style plugins, extras, workflow helpers and PATH</a><span class="chapter-progress"></span></li>
+    <li data-files="setup.sh|setup.ps1|tests/check.sh|.github/workflows/check.yml|.github/workflows/smoke.yml"><a href="chapter-09.html">9. Verification, summary and CI</a><span class="chapter-progress"></span></li>
+    <li><a href="other-changes.html">Other changes</a></li>
+  </ol>
+  <h3>Files on this page</h3>
+  <nav class="file-index"><ul><li><a href="#file-7-c" data-file="merge-config.js" title="merge-config.js"><bdi>merge-config.js</bdi></a> <span class="add">+136</span><span class="del">-0</span></li></ul></nav>
+  <div class="viewed-progress"><span class="viewed-count" data-total="10">0 of 10 viewed</span><div class="rail"><div class="fill"></div></div></div>
+  <details class="all-files"><summary>All files (14)</summary><nav class="file-index"><ul><li><a href="chapter-09.html#file-1-c" data-file=".github/workflows/check.yml" title=".github/workflows/check.yml"><bdi>.github/workflows/check.yml</bdi></a> <span class="add">+16</span><span class="del">-12</span></li><li><a href="chapter-09.html#file-2-c" data-file=".github/workflows/smoke.yml" title=".github/workflows/smoke.yml"><bdi>.github/workflows/smoke.yml</bdi></a> <span class="add">+1</span><span class="del">-1</span></li><li><a href="other-changes.html#file-3-c" data-file="CLAUDE.md" title="CLAUDE.md"><bdi>CLAUDE.md</bdi></a> <span class="add">+3</span><span class="del">-3</span></li><li><a href="other-changes.html#file-4-c" data-file="README.md" title="README.md"><bdi>README.md</bdi></a> <span class="add">+84</span><span class="del">-88</span></li><li><a href="other-changes.html#file-5-c" data-file="_bmad-output/plan-opencode-only-rewrite.md" title="_bmad-output/plan-opencode-only-rewrite.md"><bdi>_bmad-output/plan-opencode-only-rewrite.md</bdi></a> <span class="add">+299</span><span class="del">-0</span></li><li><a href="other-changes.html#file-6-c" data-file="docs/CODEBASE_MAP.md" title="docs/CODEBASE_MAP.md"><bdi>docs/CODEBASE_MAP.md</bdi></a> <span class="add">+119</span><span class="del">-145</span></li><li><a href="chapter-06.html#file-7-c" data-file="merge-config.js" title="merge-config.js"><bdi>merge-config.js</bdi></a> <span class="add">+136</span><span class="del">-0</span></li><li><a href="chapter-02.html#file-8-c" data-file="models.tsv" title="models.tsv"><bdi>models.tsv</bdi></a> <span class="add">+35</span><span class="del">-0</span></li><li><a href="chapter-07.html#file-9-c" data-file="opencode-wrapper.ps1" title="opencode-wrapper.ps1"><bdi>opencode-wrapper.ps1</bdi></a> <span class="add">+20</span><span class="del">-0</span></li><li><a href="chapter-07.html#file-10-c" data-file="opencode-wrapper.sh" title="opencode-wrapper.sh"><bdi>opencode-wrapper.sh</bdi></a> <span class="add">+32</span><span class="del">-0</span></li><li><a href="chapter-01.html#file-11-c" data-file="setup.ps1" title="setup.ps1"><bdi>setup.ps1</bdi></a> <span class="add">+320</span><span class="del">-738</span></li><li><a href="chapter-01.html#file-12-c" data-file="setup.sh" title="setup.sh"><bdi>setup.sh</bdi></a> <span class="add">+319</span><span class="del">-838</span></li><li><a href="chapter-02.html#file-13-c" data-file="tests/check.sh" title="tests/check.sh"><bdi>tests/check.sh</bdi></a> <span class="add">+199</span><span class="del">-56</span></li><li><a href="chapter-08.html#file-14-c" data-file="tests/smoke.sh" title="tests/smoke.sh"><bdi>tests/smoke.sh</bdi></a> <span class="add">+12</span><span class="del">-9</span></li></ul></nav></details>
+</nav>
+<main>
+<header class="report-header">
+  <h1><a href="index.html">OpenCode-only installer with a hardware model map</a></h1>
+  <p class="target">opencode-only-rewrite vs main</p>
+  <p class="coverage">2744 of 2744 changed lines shown in chapters (100%). Reader pass: 2 rounds, 57 questions answered, 17 still open.</p>
+  
+</header>
+<nav class="pager"><a class="prev" href="chapter-05.html">← 5. Strata, the default model and the downloads</a><a class="next" href="chapter-07.html">7. The opencode wrapper: models start on demand, stop with the last session →</a></nav>
+<section class="chapter" data-files="setup.sh|setup.ps1|merge-config.js|tests/check.sh"><h2 id="chapter-6">6. Writing the configs: llama-swap entries and the OpenCode provider</h2><p class="chapter-viewed"></p><div class="intro"><p>With the models on disk, both scripts turn each pick into a llama-swap entry and an OpenCode model, then hand the JSON to <code>merge-config.js</code>. The merger used to be generated from heredocs inside each script. It is now a shared file with a new <code>llama-swap</code> mode, and the Claude mode is gone. The rule that matters: the installer replaces only what it wrote, and keeps everything else byte for byte.</p></div><section class="file" data-path="setup.sh" data-hash="c9ae008f">
+<header class="file-header"><span class="path">setup.sh</span><label class="viewed"><input type="checkbox" class="viewed-toggle"> Viewed</label></header>
+<div class="file-body"><div class="diff-col"><table class="diff unified"><colgroup><col class="num"><col class="num"><col class="code"></colgroup><tr class="hunk-header"><td colspan="3">@@ -864,27 +422,24 @@ have node || die &quot;Node.js install failed.&quot;</td></tr><tr class="line add" data-old="" data-new="422"><td class="num old"></td><td class="num new">422</td><td class="code"><code class="language-bash"></code></td></tr><tr class="line add" data-old="" data-new="423"><td class="num old"></td><td class="num new">423</td><td class="code"><code class="language-bash"># ---------------------------------------------------- llama-swap + OpenCode ---</code></td></tr><tr class="line add" data-old="" data-new="424"><td class="num old"></td><td class="num new">424</td><td class="code"><code class="language-bash">step &quot;llama-swap and OpenCode config&quot;</code></td></tr><tr class="line add" data-old="" data-new="425"><td class="num old"></td><td class="num new">425</td><td class="code"><code class="language-bash">jstr() { local s=${1//\\/\\\\}; s=${s//\&quot;/\\\&quot;}; printf &#39;&quot;%s&quot;&#39; &quot;$s&quot;; }</code></td></tr><tr class="comment" data-anchor-side="new" data-anchor-line="425"><td colspan="3"><div class="callout"><p>Escapes only backslash and double quote. That is enough for the paths and flags passed here, not for control characters.</p></div></td></tr><tr class="line add" data-old="" data-new="426"><td class="num old"></td><td class="num new">426</td><td class="code"><code class="language-bash">SWAP_JSON=&quot;&quot;; OC_JSON=&quot;&quot;</code></td></tr><tr class="line add" data-old="" data-new="427"><td class="num old"></td><td class="num new">427</td><td class="code"><code class="language-bash">for id in &quot;${PICKS[@]}&quot;; do</code></td></tr><tr class="line add" data-old="" data-new="428"><td class="num old"></td><td class="num new">428</td><td class="code"><code class="language-bash">  find_row &quot;$id&quot;</code></td></tr><tr class="line add" data-old="" data-new="429"><td class="num old"></td><td class="num new">429</td><td class="code"><code class="language-bash">  name=&quot;$id ($R_ENGINE, $(runs_on))&quot;</code></td></tr><tr class="line add" data-old="" data-new="430"><td class="num old"></td><td class="num new">430</td><td class="code"><code class="language-bash">  if [ &quot;$R_ENGINE&quot; = strata ]; then</code></td></tr><tr class="line add" data-old="" data-new="431"><td class="num old"></td><td class="num new">431</td><td class="code"><code class="language-bash">    # strata launch daemonizes the engine: a foreground placeholder keeps llama-swap&#39;s process, cmdStop stops the engine.</code></td></tr><tr class="comment" data-anchor-side="new" data-anchor-line="431"><td colspan="3"><div class="callout"><p><code>strata launch</code> daemonizes the engine and returns, but llama-swap needs a running process. <code>exec sleep infinity</code> keeps a foreground placeholder alive, and <code>cmdStop</code> stops Strata and the placeholder. Three quoting layers: the command sits in <code>sh -c &quot;...&quot;</code>, <code>jstr</code> makes it a JSON string, and merge-config.js writes it into YAML. <code>${R_HF%%:*}</code> and <code>${R_HF#*:}</code> split <code>family:model</code>. No context size is passed: Strata serves the context of the build it launches, and the catalog&#39;s <code>ctx</code> only sets OpenCode&#39;s limit.</p></div></td></tr><tr class="line add" data-old="" data-new="432"><td class="num old"></td><td class="num new">432</td><td class="code"><code class="language-bash">    e=&quot;{\&quot;cmd\&quot;:$(jstr &quot;sh -c \&quot;&#39;$STRATA&#39; launch --family ${R_HF%%:*} --model ${R_HF#*:} --yes --no-tui &amp;&amp; exec sleep infinity\&quot;&quot;)&quot;</code></td></tr><tr class="line add" data-old="" data-new="433"><td class="num old"></td><td class="num new">433</td><td class="code"><code class="language-bash">    e=&quot;$e,\&quot;cmdStop\&quot;:$(jstr &quot;sh -c \&quot;&#39;$STRATA&#39; launch --stop; kill \${PID}\&quot;&quot;),\&quot;proxy\&quot;:\&quot;http://127.0.0.1:8080\&quot;&quot;</code></td></tr><tr class="comment" data-anchor-side="new" data-anchor-line="433"><td colspan="3"><div class="callout"><p>Strata listens on its fixed port 8080; if another program holds 8080, the proxy reaches that program. <code>\${PID}</code> keeps bash from expanding it, so llama-swap substitutes the placeholder&#39;s process id. No <code>checkEndpoint</code> is set, so llama-swap waits for a 200 from <code>/health</code> on 8080. This entry has the same shape as the user&#39;s own working llama-swap config, but Strata&#39;s <code>/health</code> was not checked in its source.</p></div></td></tr><tr class="line ctx" data-old="864" data-new="434"><td class="num old">864</td><td class="num new">434</td><td class="code"><code class="language-bash">  else</code></td></tr><tr class="line del" data-old="865" data-new=""><td class="num old">865</td><td class="num new"></td><td class="code"><code class="language-bash">    claude mcp add --scope user --transport http context7 &quot;$CONTEXT7_URL&quot; &gt;/dev/null</code></td></tr><tr class="line del" data-old="866" data-new=""><td class="num old">866</td><td class="num new"></td><td class="code"><code class="language-bash">  fi</code></td></tr><tr class="line del" data-old="867" data-new=""><td class="num old">867</td><td class="num new"></td><td class="code"><code class="language-bash">  ok &quot;Context7 MCP added (user scope)&quot;</code></td></tr><tr class="line del" data-old="868" data-new=""><td class="num old">868</td><td class="num new"></td><td class="code"><code class="language-bash">fi</code></td></tr><tr class="line del" data-old="869" data-new=""><td class="num old">869</td><td class="num new"></td><td class="code"><code class="language-bash"></code></td></tr><tr class="line del" data-old="870" data-new=""><td class="num old">870</td><td class="num new"></td><td class="code"><code class="language-bash"># ----------------------------------------------------------------- OpenCode ---</code></td></tr><tr class="line del" data-old="871" data-new=""><td class="num old">871</td><td class="num new"></td><td class="code"><code class="language-bash">OC_PKG=&quot;@opencode/cli@2&quot;</code></td></tr><tr class="line del" data-old="872" data-new=""><td class="num old">872</td><td class="num new"></td><td class="code"><code class="language-bash">oc_v2() { grep -qE &#39;^(opencode )?v?2\.&#39; &lt;&lt;&lt;&quot;$(opencode --version 2&gt;/dev/null)&quot;; }</code></td></tr><tr class="line del" data-old="873" data-new=""><td class="num old">873</td><td class="num new"></td><td class="code"><code class="language-bash">if [ &quot;$USE_OC&quot; -eq 1 ]; then</code></td></tr><tr class="line del" data-old="874" data-new=""><td class="num old">874</td><td class="num new"></td><td class="code"><code class="language-bash">  step &quot;OpenCode&quot;</code></td></tr><tr class="line del" data-old="875" data-new=""><td class="num old">875</td><td class="num new"></td><td class="code"><code class="language-bash">  # V2 lives in @opencode/cli (opencode-ai is legacy V1); pinned to the major so a V3 cannot break the setup.</code></td></tr><tr class="line del" data-old="876" data-new=""><td class="num old">876</td><td class="num new"></td><td class="code"><code class="language-bash">  # Runs, not just exists: npm 12+ skips install scripts by default, which leaves a dead &#39;opencode&#39; shim.</code></td></tr><tr class="line del" data-old="877" data-new=""><td class="num old">877</td><td class="num new"></td><td class="code"><code class="language-bash">  if ! oc_v2; then</code></td></tr><tr class="line del" data-old="878" data-new=""><td class="num old">878</td><td class="num new"></td><td class="code"><code class="language-bash">    # Distro Node keeps npm&#39;s global folder root-owned (/usr): install per user then (bin -&gt; ~/.local/bin)</code></td></tr><tr class="line del" data-old="879" data-new=""><td class="num old">879</td><td class="num new"></td><td class="code"><code class="language-bash">    NPM_G=(-g); [ -w &quot;$(npm config get prefix)/lib&quot; ] || NPM_G=(-g --prefix &quot;$HOME/.local&quot;)</code></td></tr><tr class="line del" data-old="880" data-new=""><td class="num old">880</td><td class="num new"></td><td class="code"><code class="language-bash">    # V1 and V2 both own the &#39;opencode&#39; command; take out a V1 that npm installed.</code></td></tr><tr class="line del" data-old="881" data-new=""><td class="num old">881</td><td class="num new"></td><td class="code"><code class="language-bash">    npm uninstall &quot;${NPM_G[@]}&quot; opencode-ai &gt;/dev/null 2&gt;&amp;1 || true</code></td></tr><tr class="line del" data-old="882" data-new=""><td class="num old">882</td><td class="num new"></td><td class="code"><code class="language-bash">    # Its postinstall fetches the binary; older npm ignores --allow-scripts with a warning.</code></td></tr><tr class="line del" data-old="883" data-new=""><td class="num old">883</td><td class="num new"></td><td class="code"><code class="language-bash">    npm install &quot;${NPM_G[@]}&quot; --allow-scripts=&quot;${OC_PKG%@*}&quot; &quot;$OC_PKG&quot; &gt;/dev/null</code></td></tr><tr class="line del" data-old="884" data-new=""><td class="num old">884</td><td class="num new"></td><td class="code"><code class="language-bash">    hash -r</code></td></tr><tr class="line add" data-old="" data-new="435"><td class="num old"></td><td class="num new">435</td><td class="code"><code class="language-bash">    args=&quot;&quot;; [ &quot;$R_ARGS&quot; != - ] &amp;&amp; args=&quot; $R_ARGS&quot;</code></td></tr><tr class="line add" data-old="" data-new="436"><td class="num old"></td><td class="num new">436</td><td class="code"><code class="language-bash">    # --no-mmproj: text only, like the download (a vision projector would take VRAM)</code></td></tr><tr class="line add" data-old="" data-new="437"><td class="num old"></td><td class="num new">437</td><td class="code"><code class="language-bash">    e=&quot;{\&quot;cmd\&quot;:$(jstr &quot;\&quot;$LLAMA_SERVER\&quot; -hf $R_HF --no-mmproj --alias $id$args -c $R_CTX --host 127.0.0.1 --port \${PORT}&quot;)&quot;</code></td></tr><tr class="comment" data-anchor-side="new" data-anchor-line="437"><td colspan="3"><div class="callout"><p>One <code>llama-server</code> per model, on the port llama-swap assigns. <code>--alias</code> makes the OpenAI model name equal the catalog id. Whether <code>-hf</code> starts offline from the cache, or asks the Hub on every start, was not checked.</p></div></td></tr><tr class="line ctx" data-old="885" data-new="438"><td class="num old">885</td><td class="num new">438</td><td class="code"><code class="language-bash">  fi</code></td></tr><tr class="line del" data-old="886" data-new=""><td class="num old">886</td><td class="num new"></td><td class="code"><code class="language-bash">  oc_v2 || die &quot;OpenCode 2 install failed. &#39;opencode&#39; is $(command -v opencode || echo missing): $(opencode --version 2&gt;&amp;1 | head -1). Remove an older OpenCode, or put npm&#39;s global bin first on PATH.&quot;</code></td></tr><tr class="line del" data-old="887" data-new=""><td class="num old">887</td><td class="num new"></td><td class="code"><code class="language-bash">  ok &quot;OpenCode $(opencode --version 2&gt;/dev/null | head -1 | sed &quot;s/^opencode //&quot;)&quot;</code></td></tr><tr class="line del" data-old="888" data-new=""><td class="num old">888</td><td class="num new"></td><td class="code"><code class="language-bash">  MODE=opencode CFG_FILE=&quot;$OC_CONFIG&quot; OLLAMA_URL=&quot;$OLLAMA_URL&quot; MODEL_ALIAS=&quot;$MODEL_ALIAS&quot; \</code></td></tr><tr class="line del" data-old="889" data-new=""><td class="num old">889</td><td class="num new"></td><td class="code"><code class="language-bash">    MODEL_LABEL=&quot;$MODEL_TAG (local)&quot; CTX=&quot;$MODEL_CTX&quot; THINK=&quot;$MODEL_THINK&quot; C7_URL=&quot;$CONTEXT7_URL&quot; C7_KEY=&quot;$C7_KEY&quot; node &quot;$CFG_JS&quot;</code></td></tr><tr class="line del" data-old="890" data-new=""><td class="num old">890</td><td class="num new"></td><td class="code"><code class="language-bash">  ok &quot;Configured $OC_CONFIG (Ollama provider, default model, Context7, all permissions, Code Mode off)&quot;</code></td></tr><tr class="line add" data-old="" data-new="439"><td class="num old"></td><td class="num new">439</td><td class="code"><code class="language-bash">  SWAP_JSON=&quot;$SWAP_JSON,$e,\&quot;id\&quot;:\&quot;$id\&quot;,\&quot;name\&quot;:$(jstr &quot;$name&quot;)}&quot;</code></td></tr><tr class="line add" data-old="" data-new="440"><td class="num old"></td><td class="num new">440</td><td class="code"><code class="language-bash">  OC_JSON=&quot;$OC_JSON,{\&quot;id\&quot;:\&quot;$id\&quot;,\&quot;name\&quot;:$(jstr &quot;$name&quot;),\&quot;ctx\&quot;:$R_CTX}&quot;</code></td></tr><tr class="line add" data-old="" data-new="441"><td class="num old"></td><td class="num new">441</td><td class="code"><code class="language-bash">done</code></td></tr><tr class="line add" data-old="" data-new="442"><td class="num old"></td><td class="num new">442</td><td class="code"><code class="language-bash">MODE=llama-swap CFG_FILE=&quot;$LS_CONFIG&quot; MODELS=&quot;[${SWAP_JSON#,}]&quot; node &quot;$CFG_JS&quot;</code></td></tr><tr class="comment" data-anchor-side="new" data-anchor-line="442"><td colspan="3"><div class="callout"><p>Writes <code>~/.config/llama-swap/config.yaml</code> with the entries for this run&#39;s picks.</p></div></td></tr><tr class="line add" data-old="" data-new="443"><td class="num old"></td><td class="num new">443</td><td class="code"><code class="language-bash">ok &quot;Configured $LS_CONFIG (your own model entries are kept, backup .bak)&quot;</code></td></tr><tr class="line add" data-old="" data-new="444"><td class="num old"></td><td class="num new">444</td><td class="code"><code class="language-bash">MODE=opencode CFG_FILE=&quot;$OC_CONFIG&quot; MODELS=&quot;[${OC_JSON#,}]&quot; MODEL=&quot;$STRONG&quot; BASE_URL=&quot;$SWAP_URL/v1&quot; \</code></td></tr><tr class="comment" data-anchor-side="new" data-anchor-line="444"><td colspan="3"><div class="callout"><p>OpenCode gets every pick as <code>local/&lt;id&gt;</code>, and STRONG becomes the default model.</p></div></td></tr><tr class="line add" data-old="" data-new="445"><td class="num old"></td><td class="num new">445</td><td class="code"><code class="language-bash">  C7_URL=&quot;$CONTEXT7_URL&quot; C7_KEY=&quot;$C7_KEY&quot; node &quot;$CFG_JS&quot;</code></td></tr></table></div><aside class="notes-col"></aside></div>
+</section><section class="file" data-path="setup.ps1" data-hash="1822b6c9">
+<header class="file-header"><span class="path">setup.ps1</span><label class="viewed"><input type="checkbox" class="viewed-toggle"> Viewed</label></header>
+<div class="file-body"><div class="diff-col"><table class="diff unified"><colgroup><col class="num"><col class="num"><col class="code"></colgroup><tr class="hunk-header"><td colspan="3">@@ -799,6 +419,25 @@ if ((Get-NodeMajor) -lt $NodeMin) {</td></tr><tr class="line add" data-old="" data-new="419"><td class="num old"></td><td class="num new">419</td><td class="code"><code class="language-plaintext"></code></td></tr><tr class="line add" data-old="" data-new="420"><td class="num old"></td><td class="num new">420</td><td class="code"><code class="language-plaintext"># ==================================================== llama-swap + OpenCode ===</code></td></tr><tr class="line add" data-old="" data-new="421"><td class="num old"></td><td class="num new">421</td><td class="code"><code class="language-plaintext">Step &#39;llama-swap and OpenCode config&#39;</code></td></tr><tr class="line add" data-old="" data-new="422"><td class="num old"></td><td class="num new">422</td><td class="code"><code class="language-plaintext">$swap = @(); $oc = @()</code></td></tr><tr class="line add" data-old="" data-new="423"><td class="num old"></td><td class="num new">423</td><td class="code"><code class="language-plaintext">foreach ($id in $Picks) {</code></td></tr><tr class="line add" data-old="" data-new="424"><td class="num old"></td><td class="num new">424</td><td class="code"><code class="language-plaintext">    $r = Find-Row $id; $fm = $r.hf -split &#39;:&#39;; $name = &quot;$id ($($r.engine), $(Get-RunsOn $r))&quot;</code></td></tr><tr class="line add" data-old="" data-new="425"><td class="num old"></td><td class="num new">425</td><td class="code"><code class="language-plaintext">    if ($r.engine -eq &#39;strata&#39;) {</code></td></tr><tr class="line add" data-old="" data-new="426"><td class="num old"></td><td class="num new">426</td><td class="code"><code class="language-plaintext">        # strata launch daemonizes the engine: a foreground placeholder keeps llama-swap&#39;s process, cmdStop stops the engine.</code></td></tr><tr class="line add" data-old="" data-new="427"><td class="num old"></td><td class="num new">427</td><td class="code"><code class="language-plaintext">        $s = $Strata.Replace(&quot;&#39;&quot;, &quot;&#39;&#39;&quot;)</code></td></tr><tr class="line add" data-old="" data-new="428"><td class="num old"></td><td class="num new">428</td><td class="code"><code class="language-plaintext">        $e = [ordered]@{ id = $id; name = $name; proxy = &#39;http://127.0.0.1:8080&#39;</code></td></tr><tr class="line add" data-old="" data-new="429"><td class="num old"></td><td class="num new">429</td><td class="code"><code class="language-plaintext">            cmd = &quot;powershell -NoProfile -Command `&quot;&amp; &#39;$s&#39; launch --family $($fm[0]) --model $($fm[1]) --yes --no-tui; if (`$LASTEXITCODE) { exit `$LASTEXITCODE }; while (`$true) { Start-Sleep 3600 }`&quot;&quot;</code></td></tr><tr class="comment" data-anchor-side="new" data-anchor-line="429"><td colspan="3"><div class="callout"><p>Windows Strata entry: a <code>while</code> loop of <code>Start-Sleep</code> is the placeholder, and <code>cmdStop</code> ends it with <code>Stop-Process -Id ${PID}</code>.</p></div></td></tr><tr class="line add" data-old="" data-new="430"><td class="num old"></td><td class="num new">430</td><td class="code"><code class="language-plaintext">            cmdStop = &quot;powershell -NoProfile -Command `&quot;&amp; &#39;$s&#39; launch --stop; Stop-Process -Id `${PID} -Force`&quot;&quot; }</code></td></tr><tr class="line add" data-old="" data-new="431"><td class="num old"></td><td class="num new">431</td><td class="code"><code class="language-plaintext">    } else {</code></td></tr><tr class="line add" data-old="" data-new="432"><td class="num old"></td><td class="num new">432</td><td class="code"><code class="language-plaintext">        $a = &#39;&#39;; if ($r.args -ne &#39;-&#39;) { $a = &quot; $($r.args)&quot; }</code></td></tr><tr class="line add" data-old="" data-new="433"><td class="num old"></td><td class="num new">433</td><td class="code"><code class="language-plaintext">        # --no-mmproj: text only, like the download (a vision projector would take VRAM)</code></td></tr><tr class="line add" data-old="" data-new="434"><td class="num old"></td><td class="num new">434</td><td class="code"><code class="language-plaintext">        $e = [ordered]@{ id = $id; name = $name; cmd = &quot;`&quot;$LlamaServer`&quot; -hf $($r.hf) --no-mmproj --alias $id$a -c $($r.ctx) --host 127.0.0.1 --port `${PORT}&quot; }</code></td></tr><tr class="line ctx" data-old="799" data-new="435"><td class="num old">799</td><td class="num new">435</td><td class="code"><code class="language-plaintext">    }</code></td></tr><tr class="line del" data-old="800" data-new=""><td class="num old">800</td><td class="num new"></td><td class="code"><code class="language-plaintext">    if (-not (Test-OcV2)) { Die &quot;OpenCode 2 install failed. &#39;opencode&#39; is $((Get-Command opencode -ErrorAction SilentlyContinue).Source): $(&amp; opencode --version 2&gt;&amp;1 | Select-Object -First 1). Remove an older OpenCode, or put npm&#39;s global folder first on PATH.&quot; }</code></td></tr><tr class="line del" data-old="801" data-new=""><td class="num old">801</td><td class="num new"></td><td class="code"><code class="language-plaintext">    Ok &quot;OpenCode $((&amp; opencode --version 2&gt;$null | Select-Object -First 1) -replace &#39;^opencode &#39;, &#39;&#39;)&quot;</code></td></tr><tr class="line del" data-old="802" data-new=""><td class="num old">802</td><td class="num new"></td><td class="code"><code class="language-plaintext">    Invoke-MergeConfig @{ MODE = &#39;opencode&#39;; CFG_FILE = $OcConfig; OLLAMA_URL = $OllamaUrl; MODEL_ALIAS = $ModelAlias;</code></td></tr><tr class="line del" data-old="803" data-new=""><td class="num old">803</td><td class="num new"></td><td class="code"><code class="language-plaintext">        MODEL_LABEL = &quot;$ModelTag (local)&quot;; CTX = &quot;$ModelCtx&quot;; THINK = $ModelThink; C7_URL = $Context7Url; C7_KEY = $Context7Key } | Out-Null</code></td></tr><tr class="line del" data-old="804" data-new=""><td class="num old">804</td><td class="num new"></td><td class="code"><code class="language-plaintext">    Ok &quot;Configured $OcConfig (Ollama provider, default model, Context7, all permissions, Code Mode off)&quot;</code></td></tr><tr class="line add" data-old="" data-new="436"><td class="num old"></td><td class="num new">436</td><td class="code"><code class="language-plaintext">    $swap += $e; $oc += [ordered]@{ id = $id; name = $name; ctx = [int]$r.ctx }</code></td></tr><tr class="line add" data-old="" data-new="437"><td class="num old"></td><td class="num new">437</td><td class="code"><code class="language-plaintext">}</code></td></tr><tr class="line add" data-old="" data-new="438"><td class="num old"></td><td class="num new">438</td><td class="code"><code class="language-plaintext">$json = { param($o) ConvertTo-Json -InputObject @($o) -Compress -Depth 4 }</code></td></tr><tr class="comment" data-anchor-side="new" data-anchor-line="438"><td colspan="3"><div class="callout"><p><code>-InputObject @($o)</code> keeps a single model a JSON array. Piping one item to ConvertTo-Json in 5.1 would give a bare object.</p></div></td></tr><tr class="line add" data-old="" data-new="439"><td class="num old"></td><td class="num new">439</td><td class="code"><code class="language-plaintext">if ((Invoke-MergeConfig @{ MODE = &#39;llama-swap&#39;; CFG_FILE = $LsConfig; MODELS = (&amp; $json $swap) }) -eq 0) { Ok &quot;Configured $LsConfig (your own model entries are kept, backup .bak)&quot; }</code></td></tr><tr class="line add" data-old="" data-new="440"><td class="num old"></td><td class="num new">440</td><td class="code"><code class="language-plaintext">else { Die &quot;Could not write $LsConfig&quot; }</code></td></tr><tr class="line add" data-old="" data-new="441"><td class="num old"></td><td class="num new">441</td><td class="code"><code class="language-plaintext">if ((Invoke-MergeConfig @{ MODE = &#39;opencode&#39;; CFG_FILE = $OcConfig; MODELS = (&amp; $json $oc); MODEL = $Strong; BASE_URL = &quot;$SwapUrl/v1&quot;</code></td></tr><tr class="line add" data-old="" data-new="442"><td class="num old"></td><td class="num new">442</td><td class="code"><code class="language-plaintext">    C7_URL = $Context7Url; C7_KEY = $Context7Key }) -ne 0) { Die &quot;Could not write $OcConfig&quot; }</code></td></tr><tr class="line add" data-old="" data-new="443"><td class="num old"></td><td class="num new">443</td><td class="code"><code class="language-plaintext">Ok &quot;Configured $OcConfig (provider &#39;local&#39;, default local/$Strong, Context7, all permissions, Code Mode off)&quot;</code></td></tr></table></div><aside class="notes-col"></aside></div>
+</section><section class="file" id="file-7-c" data-path="merge-config.js" data-hash="a35a4b6c">
+<header class="file-header"><span class="path">merge-config.js</span><span class="status added">added</span><label class="viewed"><input type="checkbox" class="viewed-toggle"> Viewed</label></header>
+<div class="file-body"><div class="diff-col"><table class="diff unified"><colgroup><col class="num"><col class="num"><col class="code"></colgroup><tr class="hunk-header"><td colspan="3">@@ -0,0 +1,136 @@</td></tr><tr class="line add" data-old="" data-new="1"><td class="num old"></td><td class="num new">1</td><td class="code"><code class="language-javascript">// Merges ai-coding-setup&#39;s settings into existing config files (keeps a .bak copy). Used by setup.sh and setup.ps1.</code></td></tr><tr class="line add" data-old="" data-new="2"><td class="num old"></td><td class="num new">2</td><td class="code"><code class="language-javascript">// MODE=opencode | oc-plugin | json-defaults | llama-swap, the rest comes in environment variables.</code></td></tr><tr class="comment" data-anchor-side="new" data-anchor-line="2"><td colspan="3"><div class="callout"><p>Moved from the heredocs in the old setup.sh and setup.ps1 (old setup.ps1:618-723). The <code>opencode</code>, <code>oc-plugin</code> and <code>json-defaults</code> modes are carried over. <code>claude</code> was dropped and <code>llama-swap</code> is new.</p></div></td></tr><tr class="line add" data-old="" data-new="3"><td class="num old"></td><td class="num new">3</td><td class="code"><code class="language-javascript">const fs = require(&#39;fs&#39;), path = require(&#39;path&#39;), e = process.env;</code></td></tr><tr class="line add" data-old="" data-new="4"><td class="num old"></td><td class="num new">4</td><td class="code"><code class="language-javascript">function read(f) {</code></td></tr><tr class="line add" data-old="" data-new="5"><td class="num old"></td><td class="num new">5</td><td class="code"><code class="language-javascript">  if (!fs.existsSync(f)) return null;</code></td></tr><tr class="line add" data-old="" data-new="6"><td class="num old"></td><td class="num new">6</td><td class="code"><code class="language-javascript">  fs.copyFileSync(f, f + &#39;.bak&#39;);</code></td></tr><tr class="comment" data-anchor-side="new" data-anchor-line="6"><td colspan="3"><div class="callout"><p>Every read of an existing file copies it to <code>.bak</code>, so after two merges in one run <code>.bak</code> is no longer the user&#39;s original. This is pre-existing and deferred in the plan.</p></div></td></tr><tr class="line add" data-old="" data-new="7"><td class="num old"></td><td class="num new">7</td><td class="code"><code class="language-javascript">  return fs.readFileSync(f, &#39;utf8&#39;);</code></td></tr><tr class="line add" data-old="" data-new="8"><td class="num old"></td><td class="num new">8</td><td class="code"><code class="language-javascript">}</code></td></tr><tr class="line add" data-old="" data-new="9"><td class="num old"></td><td class="num new">9</td><td class="code"><code class="language-javascript">function load(f) {</code></td></tr><tr class="line add" data-old="" data-new="10"><td class="num old"></td><td class="num new">10</td><td class="code"><code class="language-javascript">  const raw = (read(f) || &#39;&#39;).replace(/^\uFEFF/, &#39;&#39;) || null;  // Windows editors add a BOM</code></td></tr><tr class="line add" data-old="" data-new="11"><td class="num old"></td><td class="num new">11</td><td class="code"><code class="language-javascript">  if (raw === null) return {};</code></td></tr><tr class="line add" data-old="" data-new="12"><td class="num old"></td><td class="num new">12</td><td class="code"><code class="language-javascript">  try { return JSON.parse(raw); } catch (_) {}</code></td></tr><tr class="line add" data-old="" data-new="13"><td class="num old"></td><td class="num new">13</td><td class="code"><code class="language-javascript">  try { return JSON.parse(raw.replace(/^\s*\/\/.*$/gm, &#39;&#39;).replace(/,(\s*[}\]])/g, &#39;$1&#39;)); }</code></td></tr><tr class="line add" data-old="" data-new="14"><td class="num old"></td><td class="num new">14</td><td class="code"><code class="language-javascript">  catch (_) { console.error(&#39;WARN: could not parse &#39; + f + &#39; - starting fresh, old file kept as .bak&#39;); return {}; }</code></td></tr><tr class="line add" data-old="" data-new="15"><td class="num old"></td><td class="num new">15</td><td class="code"><code class="language-javascript">}</code></td></tr><tr class="line add" data-old="" data-new="16"><td class="num old"></td><td class="num new">16</td><td class="code"><code class="language-javascript">function save(f, o) { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, typeof o === &#39;string&#39; ? o : JSON.stringify(o, null, 2) + &#39;\n&#39;); }</code></td></tr><tr class="line add" data-old="" data-new="17"><td class="num old"></td><td class="num new">17</td><td class="code"><code class="language-javascript">const models = JSON.parse(e.MODELS || &#39;[]&#39;);</code></td></tr><tr class="line add" data-old="" data-new="18"><td class="num old"></td><td class="num new">18</td><td class="code"><code class="language-javascript"></code></td></tr><tr class="line add" data-old="" data-new="19"><td class="num old"></td><td class="num new">19</td><td class="code"><code class="language-javascript">if (e.MODE === &#39;opencode&#39;) {</code></td></tr><tr class="line add" data-old="" data-new="20"><td class="num old"></td><td class="num new">20</td><td class="code"><code class="language-javascript">  // One provider &quot;local&quot; (V1 &quot;provider&quot; key: OpenCode V2 migrates it and merges it with a V2 &quot;providers&quot; map,</code></td></tr><tr class="line add" data-old="" data-new="21"><td class="num old"></td><td class="num new">21</td><td class="code"><code class="language-javascript">  // so a file that already uses &quot;providers&quot; keeps working). Every model goes through llama-swap.</code></td></tr><tr class="line add" data-old="" data-new="22"><td class="num old"></td><td class="num new">22</td><td class="code"><code class="language-javascript">  const c = load(e.CFG_FILE);</code></td></tr><tr class="line add" data-old="" data-new="23"><td class="num old"></td><td class="num new">23</td><td class="code"><code class="language-javascript">  c.$schema = c.$schema || &#39;https://opencode.ai/config.json&#39;;</code></td></tr><tr class="line add" data-old="" data-new="24"><td class="num old"></td><td class="num new">24</td><td class="code"><code class="language-javascript">  c.provider = c.provider || {};</code></td></tr><tr class="line add" data-old="" data-new="25"><td class="num old"></td><td class="num new">25</td><td class="code"><code class="language-javascript">  const p = c.provider.local = c.provider.local || {};</code></td></tr><tr class="comment" data-anchor-side="new" data-anchor-line="25"><td colspan="3"><div class="callout"><p>Only <code>provider.local</code> is written. A <code>provider.ollama</code> the old installer wrote stays in the file and in OpenCode&#39;s model list until the user removes it.</p></div></td></tr><tr class="line add" data-old="" data-new="26"><td class="num old"></td><td class="num new">26</td><td class="code"><code class="language-javascript">  p.npm = &#39;@ai-sdk/openai-compatible&#39;;</code></td></tr><tr class="line add" data-old="" data-new="27"><td class="num old"></td><td class="num new">27</td><td class="code"><code class="language-javascript">  p.name = p.name || &#39;Local models (llama-swap)&#39;;</code></td></tr><tr class="line add" data-old="" data-new="28"><td class="num old"></td><td class="num new">28</td><td class="code"><code class="language-javascript">  // No timeouts: 2147483647 ms (~24 days) is the largest value timers accept</code></td></tr><tr class="line add" data-old="" data-new="29"><td class="num old"></td><td class="num new">29</td><td class="code"><code class="language-javascript">  const NO_TIMEOUT = 2147483647;</code></td></tr><tr class="line add" data-old="" data-new="30"><td class="num old"></td><td class="num new">30</td><td class="code"><code class="language-javascript">  p.options = Object.assign({}, p.options, { baseURL: e.BASE_URL, apiKey: &#39;local&#39;,</code></td></tr><tr class="line add" data-old="" data-new="31"><td class="num old"></td><td class="num new">31</td><td class="code"><code class="language-javascript">    timeout: NO_TIMEOUT, headerTimeout: NO_TIMEOUT, chunkTimeout: NO_TIMEOUT });</code></td></tr><tr class="line add" data-old="" data-new="32"><td class="num old"></td><td class="num new">32</td><td class="code"><code class="language-javascript">  p.models = p.models || {};</code></td></tr><tr class="line add" data-old="" data-new="33"><td class="num old"></td><td class="num new">33</td><td class="code"><code class="language-javascript">  for (const m of models) p.models[m.id] = { name: m.name, limit: { context: m.ctx, output: Math.floor(m.ctx / 8) } };</code></td></tr><tr class="comment" data-anchor-side="new" data-anchor-line="33"><td colspan="3"><div class="callout"><p>Context limit per model from the catalog&#39;s <code>ctx</code>. Output is capped at one eighth so a reply cannot fill the whole window. The old cap was <code>min(32768, ctx/4)</code>; one eighth leaves more of the window for the prompt in long agent sessions.</p></div></td></tr><tr class="line add" data-old="" data-new="34"><td class="num old"></td><td class="num new">34</td><td class="code"><code class="language-javascript">  // small_model on the same model: another model would make llama-swap swap models in the middle of a session.</code></td></tr><tr class="line add" data-old="" data-new="35"><td class="num old"></td><td class="num new">35</td><td class="code"><code class="language-javascript">  c.model = &#39;local/&#39; + e.MODEL;</code></td></tr><tr class="line add" data-old="" data-new="36"><td class="num old"></td><td class="num new">36</td><td class="code"><code class="language-javascript">  c.small_model = &#39;local/&#39; + e.MODEL;</code></td></tr><tr class="comment" data-anchor-side="new" data-anchor-line="36"><td colspan="3"><div class="callout"><p>small_model is the same model: a second model would make llama-swap swap engines in the middle of a session.</p></div></td></tr><tr class="line add" data-old="" data-new="37"><td class="num old"></td><td class="num new">37</td><td class="code"><code class="language-javascript">  // One model slot: a background summary request evicts the prompt cache, and hybrid models (Qwen4) then reread the whole prompt.</code></td></tr><tr class="line add" data-old="" data-new="38"><td class="num old"></td><td class="num new">38</td><td class="code"><code class="language-javascript">  c.compaction = Object.assign({ background: false }, c.compaction);</code></td></tr><tr class="comment" data-anchor-side="new" data-anchor-line="38"><td colspan="3"><div class="callout"><p>Defaults only: a value the user set wins (same as before).</p></div></td></tr><tr class="line add" data-old="" data-new="39"><td class="num old"></td><td class="num new">39</td><td class="code"><code class="language-javascript">  // Same reason: the title agent sends its own request to that slot. Off means sessions keep the default title.</code></td></tr><tr class="line add" data-old="" data-new="40"><td class="num old"></td><td class="num new">40</td><td class="code"><code class="language-javascript">  c.agent = c.agent || {};</code></td></tr><tr class="line add" data-old="" data-new="41"><td class="num old"></td><td class="num new">41</td><td class="code"><code class="language-javascript">  c.agent.title = Object.assign({ disable: true }, c.agent.title);</code></td></tr><tr class="line add" data-old="" data-new="42"><td class="num old"></td><td class="num new">42</td><td class="code"><code class="language-javascript">  c.mcp = c.mcp || {};</code></td></tr><tr class="line add" data-old="" data-new="43"><td class="num old"></td><td class="num new">43</td><td class="code"><code class="language-javascript">  const m = { type: &#39;remote&#39;, url: e.C7_URL, enabled: true };</code></td></tr><tr class="line add" data-old="" data-new="44"><td class="num old"></td><td class="num new">44</td><td class="code"><code class="language-javascript">  if (e.C7_KEY) m.headers = { CONTEXT7_API_KEY: e.C7_KEY };</code></td></tr><tr class="line add" data-old="" data-new="45"><td class="num old"></td><td class="num new">45</td><td class="code"><code class="language-javascript">  c.mcp.context7 = m;</code></td></tr><tr class="comment" data-anchor-side="new" data-anchor-line="45"><td colspan="3"><div class="callout"><p>The Context7 entry is replaced whole. A rerun without <code>--context7-key</code> drops a stored key.</p></div></td></tr><tr class="line add" data-old="" data-new="46"><td class="num old"></td><td class="num new">46</td><td class="code"><code class="language-javascript">  // Permissions in the V1 format (a &quot;permission&quot; object): OpenCode V1 refuses the V2 &quot;permissions&quot; array</code></td></tr><tr class="line add" data-old="" data-new="47"><td class="num old"></td><td class="num new">47</td><td class="code"><code class="language-javascript">  // (&quot;V2 permissions are not supported by OpenCode V1&quot;), while V2 still reads V1 fields. One file fits both.</code></td></tr><tr class="line add" data-old="" data-new="48"><td class="num old"></td><td class="num new">48</td><td class="code"><code class="language-javascript">  // All allowed by default; execute deny switches Code Mode off (local models write Node code there and fail).</code></td></tr><tr class="line add" data-old="" data-new="49"><td class="num old"></td><td class="num new">49</td><td class="code"><code class="language-javascript">  // Last matching rule wins, so the user&#39;s own rules go after ours and still win.</code></td></tr><tr class="line add" data-old="" data-new="50"><td class="num old"></td><td class="num new">50</td><td class="code"><code class="language-javascript">  const perm = { &#39;*&#39;: &#39;allow&#39;, execute: &#39;deny&#39; };</code></td></tr><tr class="line add" data-old="" data-new="51"><td class="num old"></td><td class="num new">51</td><td class="code"><code class="language-javascript">  const actionOnly = [&#39;question&#39;, &#39;websearch&#39;, &#39;doom_loop&#39;];  // V1 accepts only a plain effect for these</code></td></tr><tr class="line add" data-old="" data-new="52"><td class="num old"></td><td class="num new">52</td><td class="code"><code class="language-javascript">  const put = (action, resource, effect) =&gt; {</code></td></tr><tr class="line add" data-old="" data-new="53"><td class="num old"></td><td class="num new">53</td><td class="code"><code class="language-javascript">    const cur = perm[action];</code></td></tr><tr class="line add" data-old="" data-new="54"><td class="num old"></td><td class="num new">54</td><td class="code"><code class="language-javascript">    if (resource === &#39;*&#39; || actionOnly.includes(action)) {</code></td></tr><tr class="line add" data-old="" data-new="55"><td class="num old"></td><td class="num new">55</td><td class="code"><code class="language-javascript">      if (typeof cur === &#39;object&#39;) cur[&#39;*&#39;] = effect; else perm[action] = effect;</code></td></tr><tr class="line add" data-old="" data-new="56"><td class="num old"></td><td class="num new">56</td><td class="code"><code class="language-javascript">      return;</code></td></tr><tr class="line add" data-old="" data-new="57"><td class="num old"></td><td class="num new">57</td><td class="code"><code class="language-javascript">    }</code></td></tr><tr class="line add" data-old="" data-new="58"><td class="num old"></td><td class="num new">58</td><td class="code"><code class="language-javascript">    const o = typeof cur === &#39;object&#39; ? cur : (cur ? { &#39;*&#39;: cur } : {});</code></td></tr><tr class="line add" data-old="" data-new="59"><td class="num old"></td><td class="num new">59</td><td class="code"><code class="language-javascript">    o[resource] = effect; perm[action] = o;</code></td></tr><tr class="line add" data-old="" data-new="60"><td class="num old"></td><td class="num new">60</td><td class="code"><code class="language-javascript">  };</code></td></tr><tr class="line add" data-old="" data-new="61"><td class="num old"></td><td class="num new">61</td><td class="code"><code class="language-javascript">  const oldV1 = typeof c.permission === &#39;string&#39; ? { &#39;*&#39;: c.permission } : (c.permission || {});</code></td></tr><tr class="line add" data-old="" data-new="62"><td class="num old"></td><td class="num new">62</td><td class="code"><code class="language-javascript">  for (const [k, v] of Object.entries(oldV1)) {</code></td></tr><tr class="line add" data-old="" data-new="63"><td class="num old"></td><td class="num new">63</td><td class="code"><code class="language-javascript">    if (typeof v === &#39;string&#39;) put(k, &#39;*&#39;, v); else for (const [r, ef] of Object.entries(v || {})) put(k, r, ef);</code></td></tr><tr class="line add" data-old="" data-new="64"><td class="num old"></td><td class="num new">64</td><td class="code"><code class="language-javascript">  }</code></td></tr><tr class="line add" data-old="" data-new="65"><td class="num old"></td><td class="num new">65</td><td class="code"><code class="language-javascript">  // Convert V2 rules (from older versions of this setup or the user) to V1; ours are already in perm.</code></td></tr><tr class="line add" data-old="" data-new="66"><td class="num old"></td><td class="num new">66</td><td class="code"><code class="language-javascript">  const v1Name = { shell: &#39;bash&#39;, subagent: &#39;task&#39; };</code></td></tr><tr class="line add" data-old="" data-new="67"><td class="num old"></td><td class="num new">67</td><td class="code"><code class="language-javascript">  for (const r of Array.isArray(c.permissions) ? c.permissions : []) {</code></td></tr><tr class="line add" data-old="" data-new="68"><td class="num old"></td><td class="num new">68</td><td class="code"><code class="language-javascript">    if (!r || !r.action || !r.effect) continue;</code></td></tr><tr class="line add" data-old="" data-new="69"><td class="num old"></td><td class="num new">69</td><td class="code"><code class="language-javascript">    const res = r.resource || &#39;*&#39;;</code></td></tr><tr class="line add" data-old="" data-new="70"><td class="num old"></td><td class="num new">70</td><td class="code"><code class="language-javascript">    if (res === &#39;*&#39; &amp;&amp; ((r.action === &#39;*&#39; &amp;&amp; r.effect === &#39;allow&#39;) || (r.action === &#39;execute&#39; &amp;&amp; r.effect === &#39;deny&#39;))) continue;</code></td></tr><tr class="line add" data-old="" data-new="71"><td class="num old"></td><td class="num new">71</td><td class="code"><code class="language-javascript">    put(v1Name[r.action] || r.action, res, r.effect);</code></td></tr><tr class="line add" data-old="" data-new="72"><td class="num old"></td><td class="num new">72</td><td class="code"><code class="language-javascript">  }</code></td></tr><tr class="line add" data-old="" data-new="73"><td class="num old"></td><td class="num new">73</td><td class="code"><code class="language-javascript">  delete c.permissions;</code></td></tr><tr class="line add" data-old="" data-new="74"><td class="num old"></td><td class="num new">74</td><td class="code"><code class="language-javascript">  c.permission = perm;</code></td></tr><tr class="line add" data-old="" data-new="75"><td class="num old"></td><td class="num new">75</td><td class="code"><code class="language-javascript">  save(e.CFG_FILE, c);</code></td></tr><tr class="line add" data-old="" data-new="76"><td class="num old"></td><td class="num new">76</td><td class="code"><code class="language-javascript">} else if (e.MODE === &#39;oc-plugin&#39;) {</code></td></tr><tr class="line add" data-old="" data-new="77"><td class="num old"></td><td class="num new">77</td><td class="code"><code class="language-javascript">  // V1 &quot;plugin&quot; key: OpenCode V2 reads it too (merged into its &quot;plugins&quot; list). REMOVE=1 takes it out.</code></td></tr><tr class="line add" data-old="" data-new="78"><td class="num old"></td><td class="num new">78</td><td class="code"><code class="language-javascript">  if (!e.REMOVE || fs.existsSync(e.CFG_FILE)) {</code></td></tr><tr class="line add" data-old="" data-new="79"><td class="num old"></td><td class="num new">79</td><td class="code"><code class="language-javascript">    const c = load(e.CFG_FILE);</code></td></tr><tr class="line add" data-old="" data-new="80"><td class="num old"></td><td class="num new">80</td><td class="code"><code class="language-javascript">    c.plugin = (Array.isArray(c.plugin) ? c.plugin : []).filter(x =&gt; x !== e.PLUGIN);</code></td></tr><tr class="line add" data-old="" data-new="81"><td class="num old"></td><td class="num new">81</td><td class="code"><code class="language-javascript">    if (!e.REMOVE) c.plugin.push(e.PLUGIN);</code></td></tr><tr class="line add" data-old="" data-new="82"><td class="num old"></td><td class="num new">82</td><td class="code"><code class="language-javascript">    if (!c.plugin.length) delete c.plugin;</code></td></tr><tr class="line add" data-old="" data-new="83"><td class="num old"></td><td class="num new">83</td><td class="code"><code class="language-javascript">    save(e.CFG_FILE, c);</code></td></tr><tr class="line add" data-old="" data-new="84"><td class="num old"></td><td class="num new">84</td><td class="code"><code class="language-javascript">  }</code></td></tr><tr class="line add" data-old="" data-new="85"><td class="num old"></td><td class="num new">85</td><td class="code"><code class="language-javascript">} else if (e.MODE === &#39;json-defaults&#39;) {</code></td></tr><tr class="line add" data-old="" data-new="86"><td class="num old"></td><td class="num new">86</td><td class="code"><code class="language-javascript">  // DEFAULTS (JSON): set only where missing, the user&#39;s own values win. OVERRIDE (JSON): always set (ours).</code></td></tr><tr class="line add" data-old="" data-new="87"><td class="num old"></td><td class="num new">87</td><td class="code"><code class="language-javascript">  const c = load(e.CFG_FILE), d = JSON.parse(e.DEFAULTS || &#39;{}&#39;);</code></td></tr><tr class="line add" data-old="" data-new="88"><td class="num old"></td><td class="num new">88</td><td class="code"><code class="language-javascript">  for (const k of Object.keys(d)) if (c[k] === undefined) c[k] = d[k];</code></td></tr><tr class="line add" data-old="" data-new="89"><td class="num old"></td><td class="num new">89</td><td class="code"><code class="language-javascript">  Object.assign(c, JSON.parse(e.OVERRIDE || &#39;{}&#39;));</code></td></tr><tr class="line add" data-old="" data-new="90"><td class="num old"></td><td class="num new">90</td><td class="code"><code class="language-javascript">  save(e.CFG_FILE, c);</code></td></tr><tr class="line add" data-old="" data-new="91"><td class="num old"></td><td class="num new">91</td><td class="code"><code class="language-javascript">} else if (e.MODE === &#39;llama-swap&#39;) {</code></td></tr><tr class="line add" data-old="" data-new="92"><td class="num old"></td><td class="num new">92</td><td class="code"><code class="language-javascript">  // Text edit, not a YAML round trip: every line we do not own stays byte-for-byte (BOM and line endings too).</code></td></tr><tr class="line add" data-old="" data-new="93"><td class="num old"></td><td class="num new">93</td><td class="code"><code class="language-javascript">  // We own only the model blocks we wrote (marked by the MARK line) whose id is in MODELS ({id, name, cmd,</code></td></tr><tr class="line add" data-old="" data-new="94"><td class="num old"></td><td class="num new">94</td><td class="code"><code class="language-javascript">  // cmdStop?, proxy?}), and add the two top-level keys only when missing.</code></td></tr><tr class="line add" data-old="" data-new="95"><td class="num old"></td><td class="num new">95</td><td class="code"><code class="language-javascript">  // shortcut: model blocks are found by indentation (the layout llama-swap&#39;s docs use); flow-style YAML is not handled.</code></td></tr><tr class="line add" data-old="" data-new="96"><td class="num old"></td><td class="num new">96</td><td class="code"><code class="language-javascript">  const MARK = &#39;# ai-coding-setup: this entry is rewritten on every run&#39;;</code></td></tr><tr class="comment" data-anchor-side="new" data-anchor-line="96"><td colspan="3"><div class="callout"><p>The ownership marker. Blocks without it belong to the user, including entries written before the marker existed.</p></div></td></tr><tr class="line add" data-old="" data-new="97"><td class="num old"></td><td class="num new">97</td><td class="code"><code class="language-javascript">  const raw = read(e.CFG_FILE);</code></td></tr><tr class="line add" data-old="" data-new="98"><td class="num old"></td><td class="num new">98</td><td class="code"><code class="language-javascript">  const bom = raw &amp;&amp; raw[0] === &#39;\uFEFF&#39; ? &#39;\uFEFF&#39; : &#39;&#39;, eol = raw &amp;&amp; raw.includes(&#39;\r\n&#39;) ? &#39;\r\n&#39; : &#39;\n&#39;;</code></td></tr><tr class="comment" data-anchor-side="new" data-anchor-line="98"><td colspan="3"><div class="callout"><p>Keeps a BOM and CRLF line endings when the file had them, so untouched lines stay byte for byte.</p></div></td></tr><tr class="line add" data-old="" data-new="99"><td class="num old"></td><td class="num new">99</td><td class="code"><code class="language-javascript">  let lines = raw === null</code></td></tr><tr class="line add" data-old="" data-new="100"><td class="num old"></td><td class="num new">100</td><td class="code"><code class="language-javascript">    ? [&#39;# On-demand local models for OpenCode, written by ai-coding-setup. The opencode wrapper starts and stops llama-swap.&#39;, &#39;models:&#39;]</code></td></tr><tr class="line add" data-old="" data-new="101"><td class="num old"></td><td class="num new">101</td><td class="code"><code class="language-javascript">    : raw.slice(bom.length).replace(/\r?\n$/, &#39;&#39;).split(/\r?\n/);</code></td></tr><tr class="line add" data-old="" data-new="102"><td class="num old"></td><td class="num new">102</td><td class="code"><code class="language-javascript">  const top = k =&gt; lines.findIndex(l =&gt; l.startsWith(k + &#39;:&#39;));</code></td></tr><tr class="line add" data-old="" data-new="103"><td class="num old"></td><td class="num new">103</td><td class="code"><code class="language-javascript">  if (top(&#39;models&#39;) &lt; 0) lines.push(&#39;models:&#39;);</code></td></tr><tr class="line add" data-old="" data-new="104"><td class="num old"></td><td class="num new">104</td><td class="code"><code class="language-javascript">  if (top(&#39;globalTTL&#39;) &lt; 0) lines.splice(top(&#39;models&#39;), 0, &#39;globalTTL: 1800   # unload an idle model after 30 min&#39;);</code></td></tr><tr class="comment" data-anchor-side="new" data-anchor-line="104"><td colspan="3"><div class="callout"><p><code>globalTTL</code> unloads an idle model after 30 minutes. It is added only when missing, so the user&#39;s own value stays.</p></div></td></tr><tr class="line add" data-old="" data-new="105"><td class="num old"></td><td class="num new">105</td><td class="code"><code class="language-javascript">  if (top(&#39;healthCheckTimeout&#39;) &lt; 0) lines.splice(top(&#39;models&#39;), 0, &#39;healthCheckTimeout: 600   # a first start may prepare files&#39;);</code></td></tr><tr class="comment" data-anchor-side="new" data-anchor-line="105"><td colspan="3"><div class="callout"><p>600 s covers loading a model already on disk. If the setup&#39;s Strata pre-launch failed, the first request also downloads 35-47 GB and can hit this timeout.</p></div></td></tr><tr class="line add" data-old="" data-new="106"><td class="num old"></td><td class="num new">106</td><td class="code"><code class="language-javascript">  const start = top(&#39;models&#39;) + 1;</code></td></tr><tr class="line add" data-old="" data-new="107"><td class="num old"></td><td class="num new">107</td><td class="code"><code class="language-javascript">  let end = lines.findIndex((l, i) =&gt; i &gt;= start &amp;&amp; /^[^\s#]/.test(l));</code></td></tr><tr class="comment" data-anchor-side="new" data-anchor-line="107"><td colspan="3"><div class="callout"><p>The first line after the models key that starts in column 0 and is not a comment ends the models section.</p></div></td></tr><tr class="line add" data-old="" data-new="108"><td class="num old"></td><td class="num new">108</td><td class="code"><code class="language-javascript">  if (end &lt; 0) end = lines.length;</code></td></tr><tr class="line add" data-old="" data-new="109"><td class="num old"></td><td class="num new">109</td><td class="code"><code class="language-javascript">  const section = lines.slice(start, end);</code></td></tr><tr class="line add" data-old="" data-new="110"><td class="num old"></td><td class="num new">110</td><td class="code"><code class="language-javascript">  const indentOf = l =&gt; l.length - l.trimStart().length;</code></td></tr><tr class="line add" data-old="" data-new="111"><td class="num old"></td><td class="num new">111</td><td class="code"><code class="language-javascript">  const first = section.find(l =&gt; l.trim() &amp;&amp; !l.trim().startsWith(&#39;#&#39;));</code></td></tr><tr class="line add" data-old="" data-new="112"><td class="num old"></td><td class="num new">112</td><td class="code"><code class="language-javascript">  const ki = first ? indentOf(first) : 2;</code></td></tr><tr class="line add" data-old="" data-new="113"><td class="num old"></td><td class="num new">113</td><td class="code"><code class="language-javascript">  // The whole key: quoted up to the closing quote, else up to &quot;: &quot; or a trailing &quot;:&quot; (&quot;gpt-oss-20b:high&quot;:).</code></td></tr><tr class="comment" data-anchor-side="new" data-anchor-line="113"><td colspan="3"><div class="callout"><p>Reads the whole key: <code>&quot;gpt-oss-20b:high&quot;:</code> is the id <code>gpt-oss-20b:high</code>, not <code>gpt-oss-20b</code>.</p></div></td></tr><tr class="line add" data-old="" data-new="114"><td class="num old"></td><td class="num new">114</td><td class="code"><code class="language-javascript">  const keyOf = t =&gt; { let m = /^([&quot;&#39;])(.*?)\1\s*:/.exec(t); if (m) return m[2]; m = /^(.*?):(\s|$)/.exec(t); return m ? m[1] : t; };</code></td></tr><tr class="line add" data-old="" data-new="115"><td class="num old"></td><td class="num new">115</td><td class="code"><code class="language-javascript">  const isKey = l =&gt; l.trim() &amp;&amp; !l.trim().startsWith(&#39;#&#39;) &amp;&amp; indentOf(l) === ki;</code></td></tr><tr class="line add" data-old="" data-new="116"><td class="num old"></td><td class="num new">116</td><td class="code"><code class="language-javascript">  const ids = new Set(models.map(m =&gt; m.id)), userIds = new Set(), kept = [];</code></td></tr><tr class="line add" data-old="" data-new="117"><td class="num old"></td><td class="num new">117</td><td class="code"><code class="language-javascript">  for (let i = 0; i &lt; section.length;) {</code></td></tr><tr class="line add" data-old="" data-new="118"><td class="num old"></td><td class="num new">118</td><td class="code"><code class="language-javascript">    let j = i + 1;</code></td></tr><tr class="line add" data-old="" data-new="119"><td class="num old"></td><td class="num new">119</td><td class="code"><code class="language-javascript">    if (isKey(section[i])) while (j &lt; section.length &amp;&amp; (!section[j].trim() || indentOf(section[j]) &gt; ki)) j++;  // a comment at key level ends a block</code></td></tr><tr class="comment" data-anchor-side="new" data-anchor-line="119"><td colspan="3"><div class="callout"><p>A block is its key line plus the following blank or deeper-indented lines. A comment at key level ends it.</p></div></td></tr><tr class="line add" data-old="" data-new="120"><td class="num old"></td><td class="num new">120</td><td class="code"><code class="language-javascript">    const id = isKey(section[i]) ? keyOf(section[i].trim()) : null;</code></td></tr><tr class="line add" data-old="" data-new="121"><td class="num old"></td><td class="num new">121</td><td class="code"><code class="language-javascript">    if (id !== null &amp;&amp; ids.has(id) &amp;&amp; section.slice(i, j).some(l =&gt; l.trim() === MARK)) { i = j; continue; }</code></td></tr><tr class="comment" data-anchor-side="new" data-anchor-line="121"><td colspan="3"><div class="callout"><p>Dropped only when the id is in this run&#39;s picks and the block has the marker. It is re-appended below, so its position moves to the end.</p></div></td></tr><tr class="line add" data-old="" data-new="122"><td class="num old"></td><td class="num new">122</td><td class="code"><code class="language-javascript">    if (id !== null &amp;&amp; ids.has(id)) userIds.add(id);</code></td></tr><tr class="line add" data-old="" data-new="123"><td class="num old"></td><td class="num new">123</td><td class="code"><code class="language-javascript">    kept.push(...section.slice(i, j)); i = j;</code></td></tr><tr class="line add" data-old="" data-new="124"><td class="num old"></td><td class="num new">124</td><td class="code"><code class="language-javascript">  }</code></td></tr><tr class="line add" data-old="" data-new="125"><td class="num old"></td><td class="num new">125</td><td class="code"><code class="language-javascript">  while (kept.length &amp;&amp; !kept[kept.length - 1].trim()) kept.pop();</code></td></tr><tr class="line add" data-old="" data-new="126"><td class="num old"></td><td class="num new">126</td><td class="code"><code class="language-javascript">  const pad = &#39; &#39;.repeat(ki), block = (k, v) =&gt; [`${pad}  ${k}: |`, ...v.split(&#39;\n&#39;).map(x =&gt; `${pad}    ${x}`)];</code></td></tr><tr class="line add" data-old="" data-new="127"><td class="num old"></td><td class="num new">127</td><td class="code"><code class="language-javascript">  for (const m of models) {</code></td></tr><tr class="line add" data-old="" data-new="128"><td class="num old"></td><td class="num new">128</td><td class="code"><code class="language-javascript">    if (userIds.has(m.id)) { console.error(`WARN: kept your own llama-swap entry &quot;${m.id}&quot; in ${e.CFG_FILE}; it serves local/${m.id}.`); continue; }</code></td></tr><tr class="comment" data-anchor-side="new" data-anchor-line="128"><td colspan="3"><div class="callout"><p>A user block under a catalog id is kept and serves <code>local/&lt;id&gt;</code>. The installer warns instead of adding a duplicate key.</p></div></td></tr><tr class="line add" data-old="" data-new="129"><td class="num old"></td><td class="num new">129</td><td class="code"><code class="language-javascript">    if (kept.length) kept.push(&#39;&#39;);</code></td></tr><tr class="line add" data-old="" data-new="130"><td class="num old"></td><td class="num new">130</td><td class="code"><code class="language-javascript">    kept.push(`${pad}${JSON.stringify(m.id)}:`, `${pad}  ${MARK}`, `${pad}  name: ${JSON.stringify(m.name)}`, ...block(&#39;cmd&#39;, m.cmd));</code></td></tr><tr class="line add" data-old="" data-new="131"><td class="num old"></td><td class="num new">131</td><td class="code"><code class="language-javascript">    if (m.cmdStop) kept.push(...block(&#39;cmdStop&#39;, m.cmdStop));</code></td></tr><tr class="line add" data-old="" data-new="132"><td class="num old"></td><td class="num new">132</td><td class="code"><code class="language-javascript">    if (m.proxy) kept.push(`${pad}  proxy: ${m.proxy}`, `${pad}  unloadTimeout: 60`);</code></td></tr><tr class="comment" data-anchor-side="new" data-anchor-line="132"><td colspan="3"><div class="callout"><p>Strata entries proxy to Strata&#39;s own port 8080. <code>unloadTimeout</code> gives its stop command a minute. Both <code>unloadTimeout</code> (how long to wait for a stop before a force-kill) and the <code>${PID}</code> macro in <code>cmdStop</code> are documented llama-swap keys.</p></div></td></tr><tr class="line add" data-old="" data-new="133"><td class="num old"></td><td class="num new">133</td><td class="code"><code class="language-javascript">  }</code></td></tr><tr class="line add" data-old="" data-new="134"><td class="num old"></td><td class="num new">134</td><td class="code"><code class="language-javascript">  lines = [...lines.slice(0, start), ...kept, ...(end &lt; lines.length ? [&#39;&#39;] : []), ...lines.slice(end)];</code></td></tr><tr class="comment" data-anchor-side="new" data-anchor-line="134"><td colspan="3"><div class="callout"><p>Reassembles the file: everything before the models section, the kept and new blocks, a blank line when more top-level keys follow, then the rest unchanged.</p></div></td></tr><tr class="line add" data-old="" data-new="135"><td class="num old"></td><td class="num new">135</td><td class="code"><code class="language-javascript">  save(e.CFG_FILE, bom + lines.join(eol) + eol);</code></td></tr><tr class="line add" data-old="" data-new="136"><td class="num old"></td><td class="num new">136</td><td class="code"><code class="language-javascript">}</code></td></tr></table></div><aside class="notes-col"></aside></div>
+</section><section class="file" data-path="tests/check.sh" data-hash="d5a754f0">
+<header class="file-header"><span class="path">tests/check.sh</span><label class="viewed"><input type="checkbox" class="viewed-toggle"> Viewed</label></header><div class="covers"><span class="covers-label">Covers</span><p>Runs merge-config.js in all four modes on temp files. It pins user keys and entries kept byte for byte, reruns without changes, adding a model, BOM and CRLF, keys with a colon, a user entry under a catalog id, and <code>llama-swap -validate</code> when the binary is present. Flow-style YAML is not covered (a known shortcut).</p></div>
+<div class="file-body"><div class="diff-col"><table class="diff unified"><colgroup><col class="num"><col class="num"><col class="code"></colgroup><tr class="hunk-header"><td colspan="3">@@ -28,6 +37,5 @@ check() { if [ &quot;$2&quot; = &quot;$3&quot; ]; then pass &quot;$1&quot;; else fail &quot;$1&quot;; printf &#39;       exp</td></tr><tr class="line ctx" data-old="28" data-new="37"><td class="num old">28</td><td class="num new">37</td><td class="code"><code class="language-bash">echo &quot;Config merger (merge-config.js)&quot;</code></td></tr><tr class="line del" data-old="29" data-new=""><td class="num old">29</td><td class="num new"></td><td class="code"><code class="language-bash">awk &#39;/^cat &gt;&quot;\$CFG_JS&quot; &lt;&lt;&#39;&quot;&#39;&quot;&#39;JS&#39;&quot;&#39;&quot;&#39;$/{f=1;next} /^JS$/{f=0} f&#39; setup.sh &gt;&quot;$T/merge.js&quot;</code></td></tr><tr class="line del" data-old="30" data-new=""><td class="num old">30</td><td class="num new"></td><td class="code"><code class="language-bash">merge() { env &quot;$@&quot; node &quot;$T/merge.js&quot;; }</code></td></tr><tr class="line add" data-old="" data-new="38"><td class="num old"></td><td class="num new">38</td><td class="code"><code class="language-bash">merge() { env &quot;$@&quot; node merge-config.js; }</code></td></tr><tr class="line ctx" data-old="31" data-new="39"><td class="num old">31</td><td class="num new">39</td><td class="code"><code class="language-bash">json() { node -e &#39;process.stdout.write(JSON.stringify(JSON.parse(require(&quot;fs&quot;).readFileSync(process.argv[1],&quot;utf8&quot;))))&#39; &quot;$1&quot;; }</code></td></tr><tr class="line ctx" data-old="32" data-new="40"><td class="num old">32</td><td class="num new">40</td><td class="code"><code class="language-bash">P=@dietrichgebert/ponytail</code></td></tr><tr class="line ctx" data-old="33" data-new="41"><td class="num old">33</td><td class="num new">41</td><td class="code"><code class="language-bash">echo &#39;{&quot;model&quot;:&quot;m&quot;,&quot;plugin&quot;:[&quot;./plugins/caveman&quot;]}&#39; &gt;&quot;$T/oc.json&quot;</code></td></tr></table><table class="diff unified"><colgroup><col class="num"><col class="num"><col class="code"></colgroup><tr class="hunk-header"><td colspan="3">@@ -41,3 +49,59 @@ echo &#39;{&quot;context_window&quot;:65536,&quot;subagent_timeout&quot;:600000}&#39; &gt;&quot;$T/gsd.json&quot;</td></tr><tr class="line ctx" data-old="41" data-new="49"><td class="num old">41</td><td class="num new">49</td><td class="code"><code class="language-bash">merge MODE=json-defaults CFG_FILE=&quot;$T/gsd.json&quot; DEFAULTS=&#39;{&quot;parallelization&quot;:false,&quot;subagent_timeout&quot;:1}&#39; OVERRIDE=&#39;{&quot;context_window&quot;:32768}&#39;</code></td></tr><tr class="line ctx" data-old="42" data-new="50"><td class="num old">42</td><td class="num new">50</td><td class="code"><code class="language-bash">check &quot;json-defaults keeps user keys, override wins&quot; &#39;{&quot;context_window&quot;:32768,&quot;subagent_timeout&quot;:600000,&quot;parallelization&quot;:false}&#39; &quot;$(json &quot;$T/gsd.json&quot;)&quot;</code></td></tr><tr class="line ctx" data-old="43" data-new="51"><td class="num old">43</td><td class="num new">51</td><td class="code"><code class="language-bash"></code></td></tr><tr class="line add" data-old="" data-new="52"><td class="num old"></td><td class="num new">52</td><td class="code"><code class="language-bash"># REQ-05 and REQ-07: several models, a rerun adds one, the user&#39;s own entries stay byte-for-byte</code></td></tr><tr class="line add" data-old="" data-new="53"><td class="num old"></td><td class="num new">53</td><td class="code"><code class="language-bash">swap() { local m=&quot;&quot; id; for id in &quot;$@&quot;; do m=&quot;$m,{\&quot;id\&quot;:\&quot;$id\&quot;,\&quot;name\&quot;:\&quot;$id (x)\&quot;,\&quot;cmd\&quot;:\&quot;srv --alias $id --port \${PORT}\&quot;}&quot;; done</code></td></tr><tr class="line add" data-old="" data-new="54"><td class="num old"></td><td class="num new">54</td><td class="code"><code class="language-bash">  merge MODE=llama-swap CFG_FILE=&quot;$T/swap.yaml&quot; MODELS=&quot;[${m#,}]&quot;; }</code></td></tr><tr class="line add" data-old="" data-new="55"><td class="num old"></td><td class="num new">55</td><td class="code"><code class="language-bash">cat &gt;&quot;$T/swap.yaml&quot; &lt;&lt;&#39;EOF&#39;</code></td></tr><tr class="line add" data-old="" data-new="56"><td class="num old"></td><td class="num new">56</td><td class="code"><code class="language-bash"># my own setup</code></td></tr><tr class="line add" data-old="" data-new="57"><td class="num old"></td><td class="num new">57</td><td class="code"><code class="language-bash">healthCheckTimeout: 900</code></td></tr><tr class="line add" data-old="" data-new="58"><td class="num old"></td><td class="num new">58</td><td class="code"><code class="language-bash">models:</code></td></tr><tr class="line add" data-old="" data-new="59"><td class="num old"></td><td class="num new">59</td><td class="code"><code class="language-bash">  &quot;mine&quot;:</code></td></tr><tr class="line add" data-old="" data-new="60"><td class="num old"></td><td class="num new">60</td><td class="code"><code class="language-bash">    name: &quot;My model&quot;</code></td></tr><tr class="line add" data-old="" data-new="61"><td class="num old"></td><td class="num new">61</td><td class="code"><code class="language-bash">    # keep this comment</code></td></tr><tr class="line add" data-old="" data-new="62"><td class="num old"></td><td class="num new">62</td><td class="code"><code class="language-bash">    cmd: |</code></td></tr><tr class="line add" data-old="" data-new="63"><td class="num old"></td><td class="num new">63</td><td class="code"><code class="language-bash">      /opt/llama-server -m /m.gguf</code></td></tr><tr class="line add" data-old="" data-new="64"><td class="num old"></td><td class="num new">64</td><td class="code"><code class="language-bash">      --port ${PORT}</code></td></tr><tr class="line add" data-old="" data-new="65"><td class="num old"></td><td class="num new">65</td><td class="code"><code class="language-bash"></code></td></tr><tr class="line add" data-old="" data-new="66"><td class="num old"></td><td class="num new">66</td><td class="code"><code class="language-bash">  other-mine:</code></td></tr><tr class="line add" data-old="" data-new="67"><td class="num old"></td><td class="num new">67</td><td class="code"><code class="language-bash">    cmd: srv --port ${PORT}</code></td></tr><tr class="line add" data-old="" data-new="68"><td class="num old"></td><td class="num new">68</td><td class="code"><code class="language-bash">EOF</code></td></tr><tr class="line add" data-old="" data-new="69"><td class="num old"></td><td class="num new">69</td><td class="code"><code class="language-bash">cp &quot;$T/swap.yaml&quot; &quot;$T/swap.orig&quot;</code></td></tr><tr class="line add" data-old="" data-new="70"><td class="num old"></td><td class="num new">70</td><td class="code"><code class="language-bash">swap a b; swap c</code></td></tr><tr class="line add" data-old="" data-new="71"><td class="num old"></td><td class="num new">71</td><td class="code"><code class="language-bash">check &quot;llama-swap: own entries kept byte-for-byte&quot; &quot;$(sed -n &#39;4,13p&#39; &quot;$T/swap.orig&quot;)&quot; &quot;$(sed -n &#39;5,14p&#39; &quot;$T/swap.yaml&quot;)&quot;</code></td></tr><tr class="comment" data-anchor-side="new" data-anchor-line="71"><td colspan="3"><div class="callout"><p>The user&#39;s own blocks, compared line for line before and after the merge (REQ-07).</p></div></td></tr><tr class="line add" data-old="" data-new="72"><td class="num old"></td><td class="num new">72</td><td class="code"><code class="language-bash">check &quot;llama-swap: --model a,b then c lists a, b and c&quot; &#39;&quot;a&quot;: &quot;b&quot;: &quot;c&quot;:&#39; &quot;$(grep -oE &#39;^  &quot;[abc]&quot;:&#39; &quot;$T/swap.yaml&quot; | tr -d &#39; &#39; | tr &#39;\n&#39; &#39; &#39; | sed &#39;s/ $//; s/:&quot;/: &quot;/g&#39;)&quot;</code></td></tr><tr class="line add" data-old="" data-new="73"><td class="num old"></td><td class="num new">73</td><td class="code"><code class="language-bash">check &quot;llama-swap: own healthCheckTimeout kept, globalTTL added&quot; &quot;healthCheckTimeout: 900 globalTTL: 1800&quot; \</code></td></tr><tr class="line add" data-old="" data-new="74"><td class="num old"></td><td class="num new">74</td><td class="code"><code class="language-bash">  &quot;$(grep -oE &#39;^(healthCheckTimeout|globalTTL): [0-9]+&#39; &quot;$T/swap.yaml&quot; | tr &#39;\n&#39; &#39; &#39; | sed &#39;s/ $//&#39;)&quot;</code></td></tr><tr class="line add" data-old="" data-new="75"><td class="num old"></td><td class="num new">75</td><td class="code"><code class="language-bash">cp &quot;$T/swap.yaml&quot; &quot;$T/swap.1&quot;; swap c</code></td></tr><tr class="line add" data-old="" data-new="76"><td class="num old"></td><td class="num new">76</td><td class="code"><code class="language-bash">check &quot;llama-swap: a rerun with the same model changes nothing&quot; &quot;&quot; &quot;$(diff &quot;$T/swap.1&quot; &quot;$T/swap.yaml&quot;)&quot;</code></td></tr><tr class="line add" data-old="" data-new="77"><td class="num old"></td><td class="num new">77</td><td class="code"><code class="language-bash">rm -f &quot;$T/new.yaml&quot;; merge MODE=llama-swap CFG_FILE=&quot;$T/new.yaml&quot; MODELS=&#39;[{&quot;id&quot;:&quot;s&quot;,&quot;name&quot;:&quot;S&quot;,&quot;cmd&quot;:&quot;sh -c \&quot;x &amp;&amp; exec sleep infinity\&quot;&quot;,&quot;cmdStop&quot;:&quot;sh -c \&quot;x --stop; kill ${PID}\&quot;&quot;,&quot;proxy&quot;:&quot;http://127.0.0.1:8080&quot;}]&#39;</code></td></tr><tr class="line add" data-old="" data-new="78"><td class="num old"></td><td class="num new">78</td><td class="code"><code class="language-bash">check &quot;llama-swap: new file has the TTL, health timeout and a Strata entry&quot; &quot;globalTTL: 1800;healthCheckTimeout: 600;\&quot;s\&quot;:;cmdStop: |;proxy: http://127.0.0.1:8080&quot; \</code></td></tr><tr class="line add" data-old="" data-new="79"><td class="num old"></td><td class="num new">79</td><td class="code"><code class="language-bash">  &quot;$(grep -oE &#39;^(globalTTL|healthCheckTimeout): [0-9]+|&quot;s&quot;:|cmdStop: \||proxy: [^ ]+&#39; &quot;$T/new.yaml&quot; | tr &#39;\n&#39; &#39;;&#39; | sed &#39;s/;$//&#39;)&quot;</code></td></tr><tr class="line add" data-old="" data-new="80"><td class="num old"></td><td class="num new">80</td><td class="code"><code class="language-bash"># A user&#39;s CRLF file with a BOM, keys with a colon and an own entry named like a catalog id</code></td></tr><tr class="line add" data-old="" data-new="81"><td class="num old"></td><td class="num new">81</td><td class="code"><code class="language-bash">printf &#39;\xef\xbb\xbf# mine\r\nmodels:\r\n  &quot;gpt-oss-20b:high&quot;:\r\n    cmd: srv high\r\n  gpt-oss-20b:low:\r\n    cmd: srv low\r\n  &quot;a&quot;:\r\n    cmd: my own a\r\n&#39; &gt;&quot;$T/crlf.yaml&quot;</code></td></tr><tr class="comment" data-anchor-side="new" data-anchor-line="81"><td colspan="3"><div class="callout"><p>Fixture: BOM, CRLF, two keys with a colon, and a user entry named <code>a</code> that collides with a picked id.</p></div></td></tr><tr class="line add" data-old="" data-new="82"><td class="num old"></td><td class="num new">82</td><td class="code"><code class="language-bash">cp &quot;$T/crlf.yaml&quot; &quot;$T/crlf.orig&quot;</code></td></tr><tr class="line add" data-old="" data-new="83"><td class="num old"></td><td class="num new">83</td><td class="code"><code class="language-bash">merge MODE=llama-swap CFG_FILE=&quot;$T/crlf.yaml&quot; MODELS=&#39;[{&quot;id&quot;:&quot;gpt-oss-20b&quot;,&quot;name&quot;:&quot;g&quot;,&quot;cmd&quot;:&quot;srv g&quot;},{&quot;id&quot;:&quot;a&quot;,&quot;name&quot;:&quot;a&quot;,&quot;cmd&quot;:&quot;srv a&quot;}]&#39; 2&gt;&quot;$T/crlf.err&quot;</code></td></tr><tr class="line add" data-old="" data-new="84"><td class="num old"></td><td class="num new">84</td><td class="code"><code class="language-bash">check &quot;llama-swap: BOM and CRLF kept, own lines byte-for-byte&quot; &quot;efbbbf|$(wc -l &lt;&quot;$T/crlf.yaml&quot;)|same&quot; \</code></td></tr><tr class="line add" data-old="" data-new="85"><td class="num old"></td><td class="num new">85</td><td class="code"><code class="language-bash">  &quot;$(head -c3 &quot;$T/crlf.yaml&quot; | od -An -tx1 | tr -d &#39; &#39;)|$(grep -c $&#39;\r$&#39; &quot;$T/crlf.yaml&quot;)|$(cmp -s &lt;(sed -n &#39;3,8p&#39; &quot;$T/crlf.orig&quot;) &lt;(sed -n &#39;5,10p&#39; &quot;$T/crlf.yaml&quot;) &amp;&amp; echo same)&quot;</code></td></tr><tr class="comment" data-anchor-side="new" data-anchor-line="85"><td colspan="3"><div class="callout"><p>Three checks in one: the first three bytes are the BOM (<code>efbbbf</code>), every line still ends in CR, and the user&#39;s lines are byte-identical (<code>cmp</code> on two line ranges).</p></div></td></tr><tr class="line add" data-old="" data-new="86"><td class="num old"></td><td class="num new">86</td><td class="code"><code class="language-bash">check &quot;llama-swap: keys with a colon are not taken for gpt-oss-20b&quot; &quot;1|1|1&quot; \</code></td></tr><tr class="line add" data-old="" data-new="87"><td class="num old"></td><td class="num new">87</td><td class="code"><code class="language-bash">  &quot;$(grep -c &#39;^  &quot;gpt-oss-20b:high&quot;:&#39; &quot;$T/crlf.yaml&quot;)|$(grep -c &#39;^  gpt-oss-20b:low:&#39; &quot;$T/crlf.yaml&quot;)|$(grep -c &#39;^  &quot;gpt-oss-20b&quot;:&#39; &quot;$T/crlf.yaml&quot;)&quot;</code></td></tr><tr class="line add" data-old="" data-new="88"><td class="num old"></td><td class="num new">88</td><td class="code"><code class="language-bash">check &quot;llama-swap: own entry with a catalog id kept, not doubled, warned&quot; &quot;1|1|1&quot; \</code></td></tr><tr class="line add" data-old="" data-new="89"><td class="num old"></td><td class="num new">89</td><td class="code"><code class="language-bash">  &quot;$(grep -c &#39;&quot;a&quot;:&#39; &quot;$T/crlf.yaml&quot;)|$(grep -c &#39;my own a&#39; &quot;$T/crlf.yaml&quot;)|$(grep -c &#39;kept your own llama-swap entry &quot;a&quot;&#39; &quot;$T/crlf.err&quot;)&quot;</code></td></tr><tr class="line add" data-old="" data-new="90"><td class="num old"></td><td class="num new">90</td><td class="code"><code class="language-bash">if command -v llama-swap &gt;/dev/null; then</code></td></tr><tr class="line add" data-old="" data-new="91"><td class="num old"></td><td class="num new">91</td><td class="code"><code class="language-bash">  if llama-swap -config &quot;$T/new.yaml&quot; -validate &gt;/dev/null 2&gt;&amp;1 &amp;&amp; llama-swap -config &quot;$T/swap.yaml&quot; -validate &gt;/dev/null 2&gt;&amp;1; then pass &quot;llama-swap -validate accepts the files&quot;</code></td></tr><tr class="line add" data-old="" data-new="92"><td class="num old"></td><td class="num new">92</td><td class="code"><code class="language-bash">  else fail &quot;llama-swap -validate accepts the files&quot;; fi</code></td></tr><tr class="line add" data-old="" data-new="93"><td class="num old"></td><td class="num new">93</td><td class="code"><code class="language-bash">fi</code></td></tr><tr class="line add" data-old="" data-new="94"><td class="num old"></td><td class="num new">94</td><td class="code"><code class="language-bash"></code></td></tr><tr class="line add" data-old="" data-new="95"><td class="num old"></td><td class="num new">95</td><td class="code"><code class="language-bash">oc_merge() { local m=&quot;&quot; id; for id in &quot;$@&quot;; do m=&quot;$m,{\&quot;id\&quot;:\&quot;$id\&quot;,\&quot;name\&quot;:\&quot;$id (x)\&quot;,\&quot;ctx\&quot;:65536}&quot;; done</code></td></tr><tr class="line add" data-old="" data-new="96"><td class="num old"></td><td class="num new">96</td><td class="code"><code class="language-bash">  merge MODE=opencode CFG_FILE=&quot;$T/opencode.json&quot; MODELS=&quot;[${m#,}]&quot; MODEL=&quot;$1&quot; BASE_URL=http://127.0.0.1:8090/v1 C7_URL=https://c7; }</code></td></tr><tr class="line add" data-old="" data-new="97"><td class="num old"></td><td class="num new">97</td><td class="code"><code class="language-bash">echo &#39;{&quot;share&quot;:&quot;disabled&quot;,&quot;providers&quot;:{&quot;mine&quot;:{&quot;package&quot;:&quot;@opencode/ai/providers/openai-compatible&quot;,&quot;models&quot;:{&quot;m1&quot;:{}}}},&quot;compaction&quot;:{&quot;auto&quot;:true}}&#39; &gt;&quot;$T/opencode.json&quot;</code></td></tr><tr class="line add" data-old="" data-new="98"><td class="num old"></td><td class="num new">98</td><td class="code"><code class="language-bash">oc_merge a b; oc_merge c</code></td></tr><tr class="line add" data-old="" data-new="99"><td class="num old"></td><td class="num new">99</td><td class="code"><code class="language-bash">oc_get() { node -e &#39;const c=JSON.parse(require(&quot;fs&quot;).readFileSync(process.argv[1],&quot;utf8&quot;)); console.log(eval(process.argv[2]))&#39; &quot;$T/opencode.json&quot; &quot;$1&quot;; }</code></td></tr><tr class="line add" data-old="" data-new="100"><td class="num old"></td><td class="num new">100</td><td class="code"><code class="language-bash">check &quot;opencode: local models a, b and c, default is the last strong pick&quot; &quot;a,b,c local/c local/c&quot; \</code></td></tr><tr class="line add" data-old="" data-new="101"><td class="num old"></td><td class="num new">101</td><td class="code"><code class="language-bash">  &quot;$(oc_get &#39;Object.keys(c.provider.local.models)+&quot; &quot;+c.model+&quot; &quot;+c.small_model&#39;)&quot;</code></td></tr><tr class="line add" data-old="" data-new="102"><td class="num old"></td><td class="num new">102</td><td class="code"><code class="language-bash">check &quot;opencode: own keys and V2 providers kept, single-slot settings added&quot; \</code></td></tr><tr class="line add" data-old="" data-new="103"><td class="num old"></td><td class="num new">103</td><td class="code"><code class="language-bash">  &#39;disabled {&quot;mine&quot;:{&quot;package&quot;:&quot;@opencode/ai/providers/openai-compatible&quot;,&quot;models&quot;:{&quot;m1&quot;:{}}}} {&quot;background&quot;:false,&quot;auto&quot;:true} true&#39; \</code></td></tr><tr class="line add" data-old="" data-new="104"><td class="num old"></td><td class="num new">104</td><td class="code"><code class="language-bash">  &quot;$(oc_get &#39;c.share+&quot; &quot;+JSON.stringify(c.providers)+&quot; &quot;+JSON.stringify(c.compaction)+&quot; &quot;+c.agent.title.disable&#39;)&quot;</code></td></tr><tr class="line add" data-old="" data-new="105"><td class="num old"></td><td class="num new">105</td><td class="code"><code class="language-bash">check &quot;opencode: llama-swap URL, context and V1 permissions&quot; &quot;http://127.0.0.1:8090/v1 65536 8192 allow deny&quot; \</code></td></tr><tr class="line add" data-old="" data-new="106"><td class="num old"></td><td class="num new">106</td><td class="code"><code class="language-bash">  &quot;$(oc_get &#39;c.provider.local.options.baseURL+&quot; &quot;+c.provider.local.models.a.limit.context+&quot; &quot;+c.provider.local.models.a.limit.output+&quot; &quot;+c.permission[&quot;*&quot;]+&quot; &quot;+c.permission.execute&#39;)&quot;</code></td></tr><tr class="line add" data-old="" data-new="107"><td class="num old"></td><td class="num new">107</td><td class="code"><code class="language-bash"></code></td></tr></table></div><aside class="notes-col"></aside></div>
+</section></section>
+<nav class="pager"><a class="prev" href="chapter-05.html">← 5. Strata, the default model and the downloads</a><a class="next" href="chapter-07.html">7. The opencode wrapper: models start on demand, stop with the last session →</a></nav>
+</main>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.12.0/highlight.min.js" integrity="sha384-wjfDDhOPPdjtva8vWBhWeVprSpmxisEu5aYT3q1JyACqXpdKpo3PWZTMVq24MBix" crossorigin="anonymous"></script>
+<script>// Page behaviour for review-report. Runs after highlight.js and mermaid script
+// tags, both optional: every use is guarded so a blocked CDN leaves plain text.
+//
+// Notes layout: the renderer emits each comment as a <tr class="comment"> right
+// after its anchor line. On load those rows are lifted out and re-placed by mode:
+//   margin  — notes in a column beside the code, top-aligned to their line, pushed
+//             down as needed so they never overlap (Docco style). Default.
+//   inline  — the original GitHub-style rows between code lines.
+//   below   — numbered notes under each hunk; automatic stand-in for margin when
+//             the file block is narrow, in split view, or when printing.
+(function () {
+  var THEME_KEY = 'review-report-theme';
+  var NOTES_KEY = 'review-report-notes';
+  var DIFF_KEY = 'review-report-diff';
+  var root = document.documentElement;
+  var VIEWED_KEY = 'review-report:viewed:' + (root.dataset.reportId || 'report');
+
+  // ---------- theme ----------
+  // Persisted only when the user toggles; an untouched page keeps following the system setting.
+  function applyTheme(theme, persist) {
+    root.dataset.theme = theme;
+    var light = document.getElementById('hljs-light');
+    var dark = document.getElementById('hljs-dark');
+    if (light) light.disabled = theme === 'dark';
+    if (dark) dark.disabled = theme !== 'dark';
+    if (persist) { try { localStorage.setItem(THEME_KEY, theme); } catch (e) { /* private mode */ } }
+    renderDiagrams(theme);
+  }
+  var themeToggle = document.getElementById('theme-toggle');
+  if (themeToggle) themeToggle.addEventListener('click', function () {
+    applyTheme(root.dataset.theme === 'dark' ? 'light' : 'dark', true);
+  });
+  var systemTheme = window.matchMedia ? matchMedia('(prefers-color-scheme: dark)') : null;
+  if (systemTheme && systemTheme.addEventListener) systemTheme.addEventListener('change', function (ev) {
+    var stored = null;
+    try { stored = localStorage.getItem(THEME_KEY); } catch (e) { /* private mode */ }
+    if (!stored) applyTheme(ev.matches ? 'dark' : 'light', false);
+  });
+
+  // Mermaid re-renders from the saved source so a theme change repaints diagrams.
+  // Mermaid cannot render two diagrams at once: concurrent runs draw into each other's
+  // boxes and leave others empty. So all renders go through one queue, one diagram at a
+  // time. A theme change starts a new generation; queued work from the old one is skipped.
+  // Each diagram gets its own run: a syntax error in one leaves the others rendered and
+  // only the broken one falls back to its source text.
+  var diagramQueue = Promise.resolve();
+  var diagramGeneration = 0;
+  function renderDiagrams(theme) {
+    if (typeof mermaid === 'undefined') return;
+    var nodes = document.querySelectorAll('pre.mermaid');
+    if (!nodes.length) return;
+    var generation = ++diagramGeneration;
+    var unusable = false;
+    function current() { return generation === diagramGeneration; }
+    diagramQueue = diagramQueue.then(function () {
+      if (current()) mermaid.initialize({ startOnLoad: false, theme: theme === 'dark' ? 'dark' : 'default' });
+    }).catch(function () { unusable = true; }); // every diagram keeps what it shows now
+    nodes.forEach(function (n) {
+      function restore() { n.textContent = n.dataset.source; n.removeAttribute('data-processed'); }
+      diagramQueue = diagramQueue.then(function () {
+        if (!current() || unusable) return;
+        restore();
+        return Promise.resolve(mermaid.run({ nodes: [n] })).then(function () { fitDiagram(n.closest('figure.diagram')); });
+      }).catch(restore); // a syntax error rejects; the queue moves on to the next diagram
+    });
+  }
+
+  // A diagram wider than its column is shrunk to fit: the whole flow stays in view, but its text
+  // can get small. Diagrams shrunk by more than a tenth get a "Full size" button; a smaller shrink
+  // leaves the text readable, and a button there would be noise. The button draws the diagram at
+  // its natural width and lets the box scroll sideways. The choice lives on the figure, so the
+  // re-render after a theme change keeps it.
+  function fitDiagram(fig) {
+    var svg = fig && fig.querySelector('pre.mermaid svg');
+    if (!svg || !svg.viewBox || !svg.viewBox.baseVal || !svg.viewBox.baseVal.width) return;
+    var natural = svg.viewBox.baseVal.width;
+    var full = fig.classList.contains('full');
+    svg.style.width = full ? natural + 'px' : '';
+    svg.style.maxWidth = full ? 'none' : natural + 'px';
+    var shrunk = !full && svg.getBoundingClientRect().width < natural * 0.9;
+    var button = fig.querySelector('.diagram-size');
+    if (!button && (shrunk || full)) {
+      button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'diagram-size';
+      button.addEventListener('click', function () { fig.classList.toggle('full'); fitDiagram(fig); });
+      fig.insertBefore(button, fig.firstChild);
+    }
+    if (!button) return;
+    button.hidden = !(shrunk || full);
+    button.textContent = full ? 'Fit to width' : 'Full size';
+    button.setAttribute('aria-pressed', full ? 'true' : 'false');
+  }
+  function fitDiagrams() { document.querySelectorAll('figure.diagram').forEach(fitDiagram); }
+
+  // Highlight only languages this hljs bundle ships; an unknown one would log two
+  // console lines per row and change nothing. plaintext stays: it adds the .hljs
+  // class the theme styles.
+  if (typeof hljs !== 'undefined') {
+    var known = {};
+    document.querySelectorAll('td.code code, pre > code').forEach(function (el) {
+      var m = /language-([\w-]+)/.exec(el.className);
+      var lang = m ? m[1] : '';
+      if (!(lang in known)) known[lang] = !!(hljs.getLanguage && hljs.getLanguage(lang));
+      if (!known[lang]) return;
+      try { hljs.highlightElement(el); } catch (e) { /* plain text */ }
+    });
+  }
+
+  // ---------- notes: capture ----------
+  // One record per file block: its tables and the notes lifted out of them.
+  var blocks = [];
+  document.querySelectorAll('section.file').forEach(function (section) {
+    var body = section.querySelector('.file-body');
+    if (!body) return; // not a renderer file block: an html chapter may reuse the class name
+    var notes = [];
+    section.querySelectorAll('table.diff.unified').forEach(function (table) {
+      Array.prototype.slice.call(table.querySelectorAll('tr.comment')).forEach(function (row) {
+        var anchor = row.previousElementSibling;
+        while (anchor && !anchor.classList.contains('line')) anchor = anchor.previousElementSibling;
+        if (!anchor) return;
+        notes.push({ n: notes.length + 1, anchor: anchor, table: table, el: row.querySelector('.callout'), card: null, marker: null });
+        row.parentNode.removeChild(row);
+      });
+    });
+    blocks.push({ section: section, body: body, notesCol: body.querySelector('.notes-col'), notes: notes, split: false });
+  });
+
+  // ---------- split view ----------
+  // Built lazily from the unified table. Pairs each run of deletions with the
+  // following run of additions row by row. Each unified row remembers its split
+  // row (_splitRow) so notes can find their anchor in either view. Only code rows
+  // and hunk headers are read: comment rows inserted by inline mode are layout,
+  // and would otherwise cut a deletion run off from its additions.
+  function buildSplit(unified) {
+    var split = document.createElement('table');
+    split.className = 'diff split';
+    split.innerHTML = '<colgroup><col class="num"><col class="code"><col class="num"><col class="code"></colgroup>';
+    var rows = Array.prototype.slice.call(unified.rows).filter(function (r) {
+      return r.classList.contains('line') || r.classList.contains('hunk-header');
+    });
+    function cell(cls, text, code) {
+      var td = document.createElement('td');
+      td.className = cls;
+      if (text) td.textContent = text;
+      if (code) td.appendChild(code.cloneNode(true)); // the highlighted <code> only, never a note marker
+      return td;
+    }
+    // Number and code cells for one side of a unified row.
+    function sideCells(tr, side) {
+      var type = tr.classList.contains('add') ? 'add' : tr.classList.contains('del') ? 'del' : 'ctx';
+      var num = tr.getAttribute(side === 'old' ? 'data-old' : 'data-new');
+      return [cell('num ' + side + ' ' + type, num), cell('code ' + type, null, tr.querySelector('td.code code'))];
+    }
+    function emptyCells() { return [cell('num empty'), cell('code empty')]; }
+    function emitPair(left, right) {
+      var tr = document.createElement('tr');
+      tr.className = 'line';
+      (left ? sideCells(left, 'old') : emptyCells()).concat(right ? sideCells(right, 'new') : emptyCells())
+        .forEach(function (td) { tr.appendChild(td); });
+      if (left) left._splitRow = tr;
+      if (right) right._splitRow = tr;
+      tr._unifiedRow = left || right;
+      split.appendChild(tr);
+    }
+    var i = 0;
+    while (i < rows.length) {
+      var tr = rows[i];
+      if (tr.classList.contains('hunk-header')) {
+        var header = document.createElement('tr');
+        header.className = 'hunk-header';
+        var td = document.createElement('td');
+        td.colSpan = 4;
+        td.textContent = tr.querySelector('td').textContent;
+        header.appendChild(td);
+        split.appendChild(header);
+        i++; continue;
+      }
+      if (tr.classList.contains('ctx')) { emitPair(tr, tr); i++; continue; }
+      var dels = [], adds = [];
+      while (i < rows.length && rows[i].classList.contains('del')) dels.push(rows[i++]);
+      while (i < rows.length && rows[i].classList.contains('add')) adds.push(rows[i++]);
+      var n = Math.max(dels.length, adds.length);
+      if (n === 0) { i++; continue; } // a .line row of no known type; never emitted by the renderer
+      for (var k = 0; k < n; k++) emitPair(dels[k] || null, adds[k] || null);
+    }
+    return split;
+  }
+
+  // ---------- diff layout: one setting for the whole report ----------
+  function setSplit(block, on) {
+    block.section.querySelectorAll('table.diff.unified').forEach(function (u) {
+      if (on && !u._split) { u._split = buildSplit(u); u.parentNode.insertBefore(u._split, u.nextSibling); }
+      u.style.display = on ? 'none' : '';
+      if (u._split) u._split.style.display = on ? '' : 'none';
+    });
+    block.split = on;
+  }
+
+  // Keep the reader's place across a layout change: remember the diff row (or
+  // file header) at the top of the viewport and its offset, re-lay out, then scroll
+  // so the same row sits at the same offset. Rows map 1:1 between unified and split.
+  // A stuck file header is skipped: it stays at the top while the code under it moves,
+  // so anchoring on it would keep nothing in place.
+  function anchorOnScreen() {
+    var rows = document.querySelectorAll('tr.line, header.file-header, h2');
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].matches('header.file-header') && rows[i].closest('section.file').getBoundingClientRect().top < 0) continue;
+      var r = rows[i].getBoundingClientRect();
+      if (r.bottom > 0 && rows[i].offsetParent !== null) return { el: rows[i], offset: r.top };
+    }
+    return null;
+  }
+  function counterpart(el) {
+    if (!el || !el.classList.contains('line')) return el;
+    if (el.offsetParent !== null) return el;
+    if (el._splitRow && el._splitRow.offsetParent !== null) return el._splitRow;
+    if (el._unifiedRow && el._unifiedRow.offsetParent !== null) return el._unifiedRow;
+    return el;
+  }
+  function restoreAnchor(anchor) {
+    if (!anchor) return;
+    var el = counterpart(anchor.el);
+    var top = el.getBoundingClientRect().top;
+    window.scrollBy(0, top - anchor.offset);
+  }
+  // Runs a layout change with the reader's place preserved.
+  function withPlaceKept(change) {
+    var anchor = anchorOnScreen();
+    change();
+    restoreAnchor(anchor);
+  }
+
+  var diffToggle = document.getElementById('diff-toggle');
+  function applyDiffMode(mode, persist) {
+    root.dataset.diff = mode;
+    if (persist) { try { localStorage.setItem(DIFF_KEY, mode); } catch (e) { /* private mode */ } }
+    blocks.forEach(function (b) { setSplit(b, mode === 'split'); });
+    if (diffToggle) diffToggle.textContent = 'Diff: ' + mode;
+    layoutAll();
+  }
+  if (diffToggle) diffToggle.addEventListener('click', function () {
+    withPlaceKept(function () { applyDiffMode(root.dataset.diff === 'split' ? 'unified' : 'split', true); });
+  });
+
+  // ---------- notes: placement ----------
+  function clearNotes(block) {
+    if (hint && hint.block === block) closeHint();
+    block.section.querySelectorAll('tr.annotated').forEach(function (r) { r._wired = false; r.classList.remove('annotated'); });
+    block.section.querySelectorAll('.hint-target').forEach(function (c) { c.classList.remove('hint-target'); });
+    block.notes.forEach(function (n) { n.card = null; n.marker = null; });
+    block.section.querySelectorAll('tr.comment, .notes-below, .note-marker').forEach(function (n) { n.parentNode.removeChild(n); });
+    block.section.querySelectorAll('td.note-anchor').forEach(function (c) { c.classList.remove('note-anchor'); });
+    block.notesCol.innerHTML = '';
+    block.body.classList.remove('has-margin');
+  }
+  function visibleRow(note, block) {
+    return block.split && note.anchor._splitRow ? note.anchor._splitRow : note.anchor;
+  }
+  function visibleTable(note, block) {
+    return block.split && note.table._split ? note.table._split : note.table;
+  }
+  // All notes whose anchor currently renders on this row, in story order.
+  function notesOnRow(row) {
+    var out = [];
+    blocks.forEach(function (b) { b.notes.forEach(function (n) { if (visibleRow(n, b) === row) out.push(n); }); });
+    return out;
+  }
+  function marker(n) {
+    var m = document.createElement('span');
+    m.className = 'note-marker';
+    m.textContent = n;
+    return m;
+  }
+
+  // Hovering the text of an annotated line opens its notes in a row inserted right
+  // under that line. The code below moves down instead of being covered, so the next
+  // lines stay readable; leaving the text removes the row and the code moves back.
+  // Clicking the circle pins the row open until it, or the page, is clicked again.
+  var pinned = null;   // the note whose hint row stays open
+  var hint = null;     // { row, tr, block, shifted: [cards] } for the open hint row
+  function clearActive() {
+    blocks.forEach(function (b) { b.notes.forEach(function (n) { if (n.card) n.card.classList.remove('active'); }); });
+  }
+  function blockOf(row) {
+    var sec = row.closest('section.file');
+    return blocks.filter(function (b) { return b.section === sec; })[0];
+  }
+  function closeHint() {
+    if (!hint) return;
+    hint.shifted.forEach(function (card) { card.style.transform = ''; });
+    if (hint.colHeight !== null && hint.block) hint.block.notesCol.style.minHeight = hint.colHeight;
+    if (hint.tr.parentNode) hint.tr.parentNode.removeChild(hint.tr);
+    hint = null;
+    clearActive();
+  }
+  function openHint(row, notes, isPinned) {
+    if (hint && hint.row === row) { hint.tr.classList.toggle('pinned', !!isPinned); return; }
+    closeHint();
+    var tr = document.createElement('tr');
+    tr.className = 'hint-row' + (isPinned ? ' pinned' : '');
+    var gutter = document.createElement('td');
+    gutter.colSpan = row.querySelectorAll('td.num').length || 1;
+    gutter.className = 'hint-gutter';
+    var td = document.createElement('td');
+    td.colSpan = Math.max(1, row.children.length - gutter.colSpan);
+    notes.forEach(function (n) { td.appendChild(n.el.cloneNode(true)); });
+    tr.appendChild(gutter);
+    tr.appendChild(td);
+    tr.addEventListener('click', function (ev) { ev.stopPropagation(); }); // reading or selecting in a pinned hint keeps it open
+    row.parentNode.insertBefore(tr, row.nextSibling);
+    // Margin cards are positioned absolutely; move the ones below the line down by the
+    // same amount so they stay level with their code.
+    var block = blockOf(row);
+    var shifted = [];
+    var colHeight = null;
+    if (block && block.body.classList.contains('has-margin')) {
+      var h = tr.offsetHeight;
+      // The notes column grows with the pushed cards, so the lowest card never hangs past the block.
+      colHeight = block.notesCol.style.minHeight;
+      block.notesCol.style.minHeight = ((parseFloat(colHeight) || 0) + h) + 'px';
+      var cut = row.getBoundingClientRect().bottom - block.body.getBoundingClientRect().top;
+      block.notes.forEach(function (n) {
+        // Cards of this line's own notes stay put; only cards for lines below move.
+        if (!n.card || notes.indexOf(n) !== -1) return;
+        if (parseFloat(n.card.style.top) >= cut - 1) { n.card.style.transform = 'translateY(' + h + 'px)'; shifted.push(n.card); }
+      });
+    }
+    hint = { row: row, tr: tr, block: block, shifted: shifted, colHeight: colHeight };
+    clearActive();
+    notes.forEach(function (n) { if (n.card) n.card.classList.add('active'); });
+  }
+  // The source text itself is the hover target: the inline <code> box ends where the
+  // text ends, so empty space in the cell, the line-number column and the margin all
+  // dismiss the hint. The circle stays as the cue and the pin control.
+  function wireRow(row, notes, cell) {
+    row.classList.add('annotated');
+    var text = cell.querySelector('code') || cell;
+    text.classList.add('hint-target');
+    text.addEventListener('mouseenter', function () { if (!pinned) openHint(row, notes, false); });
+    text.addEventListener('mouseleave', function () { if (!pinned && hint && hint.row === row) closeHint(); });
+  }
+  function unpin() {
+    pinned = null;
+    closeHint();
+  }
+  // Every layout rebuilds the markers and drops the hint row. The pinned note
+  // re-opens under its new marker's line, or lets go when the mode has none (inline).
+  function refreshPinned() {
+    if (!pinned) return;
+    if (pinned.marker && pinned.marker.isConnected) { var row = pinned.marker.closest('tr'); openHint(row, notesOnRow(row), true); }
+    else unpin();
+  }
+  function wireMarker(el, note) {
+    el.addEventListener('mouseenter', function (ev) { ev.stopPropagation(); if (!pinned) openHint(el.closest('tr'), notesOnRow(el.closest('tr')), false); });
+    el.addEventListener('mouseleave', function () { if (!pinned && hint && hint.row === el.closest('tr')) closeHint(); });
+    el.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      if (pinned === note) { unpin(); return; }
+      pinned = note;
+      var row = el.closest('tr');
+      openHint(row, notesOnRow(row), true);
+    });
+  }
+  document.addEventListener('click', function () { if (pinned) unpin(); });
+
+  var printing = false;
+  function effectiveMode(block) {
+    var wanted = root.dataset.notes === 'inline' ? 'inline' : 'margin';
+    if (wanted === 'inline') return 'inline';
+    if (printing || block.split || block.body.clientWidth < 900) return 'below';
+    return 'margin';
+  }
+  function layoutBlock(block) {
+    clearNotes(block);
+    if (!block.notes.length) return;
+    var mode = effectiveMode(block);
+
+    if (mode === 'inline') {
+      block.notes.forEach(function (note) {
+        var row = visibleRow(note, block);
+        var tr = document.createElement('tr');
+        tr.className = 'comment';
+        var td = document.createElement('td');
+        td.colSpan = block.split ? 4 : 3;
+        td.appendChild(note.el);
+        tr.appendChild(td);
+        // After any notes already placed under this row, so several notes on one line keep story order.
+        var after = row;
+        while (after.nextElementSibling && after.nextElementSibling.classList.contains('comment')) after = after.nextElementSibling;
+        row.parentNode.insertBefore(tr, after.nextSibling);
+      });
+      return;
+    }
+
+    // Both remaining modes mark the anchor line and number the notes.
+    block.notes.forEach(function (note) {
+      var row = visibleRow(note, block);
+      var cells = row.querySelectorAll('td.code');
+      var cell = cells.length === 1 ? cells[0] : (note.anchor.classList.contains('del') ? cells[0] : cells[1]);
+      cell.classList.add('note-anchor');
+      var m = marker(note.n);
+      wireMarker(m, note);
+      note.marker = m;
+      cell.appendChild(m);
+      if (!row._wired) { row._wired = true; wireRow(row, notesOnRow(row), cell); }
+    });
+
+    if (mode === 'below') {
+      var byTable = new Map();
+      block.notes.forEach(function (note) {
+        var t = visibleTable(note, block);
+        if (!byTable.has(t)) byTable.set(t, []);
+        byTable.get(t).push(note);
+      });
+      byTable.forEach(function (notes, table) {
+        var box = document.createElement('div');
+        box.className = 'notes-below';
+        notes.forEach(function (note) {
+          var item = document.createElement('div');
+          item.className = 'note';
+          item.appendChild(marker(note.n));
+          item.appendChild(note.el);
+          note.card = item;
+          box.appendChild(item);
+        });
+        table.parentNode.insertBefore(box, table.nextSibling);
+      });
+      return;
+    }
+
+    // margin: absolute-position each note at its anchor's top, then push down to avoid overlap.
+    // All cards are appended first and all positions read before any top is written,
+    // so the browser lays the block out once instead of once per note.
+    block.body.classList.add('has-margin');
+    var items = block.notes.map(function (note) {
+      var item = document.createElement('div');
+      item.className = 'note';
+      item.appendChild(marker(note.n));
+      item.appendChild(note.el);
+      note.card = item;
+      block.notesCol.appendChild(item);
+      return item;
+    });
+    var bodyTop = block.body.getBoundingClientRect().top;
+    var tops = block.notes.map(function (note) { return visibleRow(note, block).getBoundingClientRect().top - bodyTop; });
+    var heights = items.map(function (item) { return item.offsetHeight; });
+    var cursor = 0;
+    items.forEach(function (item, k) {
+      var top = Math.max(tops[k], cursor);
+      item.style.top = top + 'px';
+      cursor = top + heights[k] + 8;
+    });
+    // The column must be tall enough for the last note even if it hangs below the code.
+    block.notesCol.style.minHeight = (cursor - 8) + 'px';
+  }
+  function layoutAll() {
+    blocks.forEach(layoutBlock);
+    refreshPinned();
+    if (!notesToggle) return;
+    var wanted = root.dataset.notes === 'inline' ? 'inline' : 'margin';
+    var anyBelow = wanted === 'margin' && blocks.some(function (b) { return b.notes.length && effectiveMode(b) === 'below'; });
+    notesToggle.textContent = 'Notes: ' + wanted + (anyBelow ? ' (below hunks here)' : '');
+    notesToggle.title = anyBelow
+      ? 'Margin notes need a wider window; in split view and narrow blocks they are listed below each hunk'
+      : 'Notes beside the code, or inline between lines';
+  }
+
+  var notesToggle = document.getElementById('notes-toggle');
+  function applyNotesMode(mode, persist) {
+    root.dataset.notes = mode;
+    if (persist) { try { localStorage.setItem(NOTES_KEY, mode); } catch (e) { /* private mode */ } }
+    layoutAll();
+  }
+  if (notesToggle) notesToggle.addEventListener('click', function () {
+    withPlaceKept(function () { applyNotesMode(root.dataset.notes === 'inline' ? 'margin' : 'inline', true); });
+  });
+
+  // ---------- viewed: manual, per report, per file ----------
+  // Stored as { path: hash } under a key that includes the report id. A tick is kept
+  // only while the file's diff hash still matches, so a re-render that changed the
+  // file drops the tick for that file and nothing else.
+  function readViewed() {
+    try { return JSON.parse(localStorage.getItem(VIEWED_KEY) || '{}') || {}; } catch (e) { return {}; }
+  }
+  function writeViewed(state) {
+    try { localStorage.setItem(VIEWED_KEY, JSON.stringify(state)); } catch (e) { /* private mode */ }
+  }
+  function fileBlocks(path) {
+    return Array.prototype.filter.call(document.querySelectorAll('section.file'), function (s) { return s.dataset.path === path; });
+  }
+  function markViewed(path, on) {
+    fileBlocks(path).forEach(function (sec) {
+      sec.classList.toggle('is-viewed', on);
+      var box = sec.querySelector('.viewed-toggle');
+      if (box) box.checked = on;
+    });
+    document.querySelectorAll('.file-index a[data-file]').forEach(function (a) {
+      if (a.dataset.file === path) a.parentNode.classList.toggle('is-viewed', on);
+    });
+  }
+  function updateProgress(state) {
+    var viewed = Object.keys(state).length;
+    document.querySelectorAll('.viewed-count').forEach(function (el) {
+      var total = Number(el.dataset.total) || 0;
+      el.textContent = viewed + ' of ' + total + ' viewed';
+      var fill = el.parentNode.querySelector('.fill');
+      if (fill) fill.style.width = (total ? Math.min(100, Math.round(viewed / total * 100)) : 0) + '%';
+    });
+    // Per chapter: the index list, the sidebar entry and the chapter heading all show how many of
+    // the chapter's files are viewed, and switch to a tick when all are.
+    function chapterCount(el) {
+      var paths = el.dataset.files ? el.dataset.files.split('|') : [];
+      return { total: paths.length, done: paths.filter(function (p) { return p in state; }).length };
+    }
+    document.querySelectorAll('.chapter-list li[data-files]').forEach(function (li) {
+      var n = chapterCount(li);
+      if (!n.total) return;
+      var tag = li.querySelector('.viewed-of');
+      if (!tag) { tag = document.createElement('span'); tag.className = 'viewed-of'; li.querySelector('a').insertAdjacentElement('afterend', tag); }
+      tag.textContent = n.done + ' of ' + n.total + ' viewed';
+      li.classList.toggle('is-viewed', n.done === n.total);
+    });
+    document.querySelectorAll('.toc li[data-files]').forEach(function (li) {
+      var n = chapterCount(li);
+      var tag = li.querySelector('.chapter-progress');
+      if (tag) tag.textContent = n.done === n.total ? '' : n.done + '/' + n.total;
+      li.classList.toggle('is-viewed', n.total > 0 && n.done === n.total);
+    });
+    document.querySelectorAll('section.chapter[data-files]').forEach(function (sec) {
+      var n = chapterCount(sec);
+      var tag = sec.querySelector('.chapter-viewed');
+      if (tag) tag.textContent = n.done === n.total ? 'All files viewed' : n.done + ' of ' + n.total + ' files viewed';
+      sec.classList.toggle('is-viewed', n.total > 0 && n.done === n.total);
+    });
+  }
+  // A re-render after the branch moved gets a new report id (the id hashes the diff), so ticks made
+  // on earlier renders live under other keys. Merge them in, once per earlier render: only files whose
+  // diff hash is unchanged (a file new commits touched needs a fresh look), and never twice, so a file
+  // unticked after the merge stays unticked. The merged render ids are remembered under ADOPTED_KEY.
+  function adoptEarlierTicks() {
+    try {
+      var id = root.dataset.reportId || '';
+      var prefix = 'review-report:viewed:' + id.replace(/-[0-9a-f]{8}$/, '') + '-';
+      var ADOPTED_KEY = 'review-report:adopted:' + id;
+      var done = JSON.parse(localStorage.getItem(ADOPTED_KEY) || '[]') || [];
+      var current = {};
+      document.querySelectorAll('section.file[data-hash]').forEach(function (sec) { current[sec.dataset.path] = sec.dataset.hash; });
+      var state = readViewed();
+      var merged = false;
+      for (var i = 0; i < localStorage.length; i++) {
+        var k = localStorage.key(i);
+        if (k === VIEWED_KEY || k.indexOf(prefix) !== 0 || !/^[0-9a-f]{8}$/.test(k.slice(prefix.length)) || done.indexOf(k) !== -1) continue;
+        var old = JSON.parse(localStorage.getItem(k) || '{}') || {};
+        Object.keys(old).forEach(function (p) { if (current[p] && old[p] === current[p] && !(p in state)) { state[p] = old[p]; merged = true; } });
+        done.push(k);
+      }
+      if (merged) writeViewed(state);
+      localStorage.setItem(ADOPTED_KEY, JSON.stringify(done));
+    } catch (e) { /* storage unavailable: keep what this render has */ }
+  }
+  function initViewed() {
+    adoptEarlierTicks();
+    var state = readViewed();
+    var changed = false;
+    // Drop ticks for files whose diff changed since they were ticked.
+    document.querySelectorAll('section.file[data-hash]').forEach(function (sec) {
+      var p = sec.dataset.path;
+      if (p in state && state[p] !== sec.dataset.hash) { delete state[p]; changed = true; }
+    });
+    if (changed) writeViewed(state);
+    Object.keys(state).forEach(function (p) { markViewed(p, true); });
+    updateProgress(state);
+    document.querySelectorAll('.viewed-toggle').forEach(function (box) {
+      box.addEventListener('change', function () {
+        var sec = box.closest('section.file');
+        var stuck = sec.getBoundingClientRect().top < 0; // ticked from the sticky header, mid-file
+        toggleViewed(sec.dataset.path, sec.dataset.hash, box.checked);
+        // The file folded under the reader: bring its header to the top so the next file follows right below.
+        if (stuck && box.checked) window.scrollBy(0, sec.getBoundingClientRect().top);
+      });
+    });
+  }
+  function toggleViewed(path, hash, on) {
+    var state = readViewed();
+    if (on) state[path] = hash; else delete state[path];
+    writeViewed(state);
+    markViewed(path, on);
+    updateProgress(state);
+  }
+  // Ticks made in another tab of the same report show up here too.
+  window.addEventListener('storage', function (ev) {
+    if (ev.key !== VIEWED_KEY) return;
+    var state = readViewed();
+    document.querySelectorAll('section.file[data-path]').forEach(function (sec) { markViewed(sec.dataset.path, sec.dataset.path in state); });
+    updateProgress(state);
+  });
+  // `v` toggles the file block under the pointer; ignored while typing.
+  var hoveredBlock = null;
+  document.addEventListener('mouseover', function (ev) {
+    var sec = ev.target.closest && ev.target.closest('section.file');
+    if (sec) hoveredBlock = sec;
+  });
+  document.addEventListener('keydown', function (ev) {
+    if (ev.key !== 'v' || ev.metaKey || ev.ctrlKey || ev.altKey) return;
+    var t = ev.target;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+    if (!hoveredBlock || !hoveredBlock.dataset.hash) return;
+    var on = !hoveredBlock.classList.contains('is-viewed');
+    withPlaceKept(function () { toggleViewed(hoveredBlock.dataset.path, hoveredBlock.dataset.hash, on); });
+  });
+
+  window.addEventListener('beforeprint', function () { printing = true; layoutAll(); });
+  window.addEventListener('afterprint', function () { printing = false; layoutAll(); });
+  // Note positions depend on block width only; a height-only resize changes nothing.
+  var resizeTimer = null;
+  var laidOutWidth = window.innerWidth;
+  window.addEventListener('resize', function () {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(function () {
+      if (window.innerWidth === laidOutWidth) return;
+      laidOutWidth = window.innerWidth;
+      layoutAll();
+      fitDiagrams(); // a narrower window can shrink a diagram that fitted before
+    }, 100);
+  });
+
+  applyTheme(root.dataset.theme || 'light', false);
+  if (root.dataset.diff === 'split') blocks.forEach(function (b) { setSplit(b, true); });
+  if (diffToggle) diffToggle.textContent = 'Diff: ' + (root.dataset.diff === 'split' ? 'split' : 'unified');
+  applyNotesMode(root.dataset.notes === 'inline' ? 'inline' : 'margin', false);
+  initViewed();
+  // Highlighting and fonts can change row heights after first layout.
+  window.addEventListener('load', layoutAll);
+})();
+</script>
+</body>
+</html>
