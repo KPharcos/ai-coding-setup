@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Fast checks for setup.sh and setup.ps1, no installs: lint, parse, config merger,
-# question/choice logic, style plugin removal, model memory (via --dry-run).
+# Fast checks for setup.sh and setup.ps1, no installs: lint, parse, the model catalog, config merger,
+# question/choice logic, style plugin removal, model picks (via --dry-run), Strata fallback, the opencode wrapper.
 # Usage: bash tests/check.sh     (shellcheck and pwsh are used when on PATH, else skipped)
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
@@ -13,21 +13,29 @@ check() { if [ "$2" = "$3" ]; then pass "$1"; else fail "$1"; printf '       exp
 # Cut the lines between two patterns (inclusive) out of a file
 # (patterns go through ENVIRON: awk -v would eat their backslashes)
 cut_out() { A="$2" B="$3" awk '$0 ~ ENVIRON["A"] {f=1} f {print} f && $0 ~ ENVIRON["B"] {exit}' "$1"; }
+nocolor() { sed 's/\x1b\[[0-9;]*m//g'; }
 
 echo "Lint and parse"
-if bash -n setup.sh; then pass "setup.sh syntax"; else fail "setup.sh syntax"; fi
+if bash -n setup.sh && sh -n opencode-wrapper.sh; then pass "setup.sh and opencode-wrapper.sh syntax"; else fail "setup.sh and opencode-wrapper.sh syntax"; fi
+if node --check merge-config.js; then pass "merge-config.js syntax"; else fail "merge-config.js syntax"; fi
 if command -v shellcheck >/dev/null; then
-  if shellcheck -S warning setup.sh tests/check.sh; then pass "shellcheck"; else fail "shellcheck"; fi
+  if shellcheck -S warning setup.sh opencode-wrapper.sh tests/check.sh tests/smoke.sh; then pass "shellcheck"; else fail "shellcheck"; fi
 else echo "  skip shellcheck (not installed)"; fi
 HAVE_PWSH=0; command -v pwsh >/dev/null && HAVE_PWSH=1
 if [ "$HAVE_PWSH" -eq 1 ]; then
-  out=$(pwsh -NoProfile -Command '$t=$null;$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path ./setup.ps1),[ref]$t,[ref]$e); $e | ForEach-Object { "{0}: {1}" -f $_.Extent.StartLineNumber, $_.Message }')
-  check "setup.ps1 parses" "" "$out"
+  out=$(pwsh -NoProfile -Command 'foreach ($f in "./setup.ps1", "./opencode-wrapper.ps1") { $t=$null;$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f),[ref]$t,[ref]$e); $e | ForEach-Object { "{0} {1}: {2}" -f $f, $_.Extent.StartLineNumber, $_.Message } }')
+  check "setup.ps1 and opencode-wrapper.ps1 parse" "" "$out"
 else echo "  skip setup.ps1 checks (pwsh not installed)"; fi
+for f in setup.sh setup.ps1; do n=$(wc -l <"$f"); [ "$n" -lt 600 ] && pass "$f under 600 lines ($n)" || fail "$f under 600 lines ($n)"; done
+
+echo "Model catalog (models.tsv)"
+check "every row has 10 tab-separated columns" "" "$(awk -F'\t' 'NF != 10 {print NR}' models.tsv)"
+check "an id always has the same engine, ctx, hf and args" "" \
+  "$(awk -F'\t' 'NR > 1 {v = $4 FS $8 FS $9 FS $10; if (($1 in s) && s[$1] != v) print $1; s[$1] = v}' models.tsv)"
+check "modes and roles are known" "" "$(awk -F'\t' 'NR > 1 && ($2 !~ /^(gpu|cpu|hybrid)$/ || $3 !~ /^(strong|fast)$/ || $4 !~ /^(llama\.cpp|strata)$/) {print NR}' models.tsv)"
 
 echo "Config merger (merge-config.js)"
-awk '/^cat >"\$CFG_JS" <<'"'"'JS'"'"'$/{f=1;next} /^JS$/{f=0} f' setup.sh >"$T/merge.js"
-merge() { env "$@" node "$T/merge.js"; }
+merge() { env "$@" node merge-config.js; }
 json() { node -e 'process.stdout.write(JSON.stringify(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))))' "$1"; }
 P=@dietrichgebert/ponytail
 echo '{"model":"m","plugin":["./plugins/caveman"]}' >"$T/oc.json"
@@ -40,6 +48,52 @@ check "plugin remove does not create a missing file" "no" "$([ -e "$T/none.json"
 echo '{"context_window":65536,"subagent_timeout":600000}' >"$T/gsd.json"
 merge MODE=json-defaults CFG_FILE="$T/gsd.json" DEFAULTS='{"parallelization":false,"subagent_timeout":1}' OVERRIDE='{"context_window":32768}'
 check "json-defaults keeps user keys, override wins" '{"context_window":32768,"subagent_timeout":600000,"parallelization":false}' "$(json "$T/gsd.json")"
+
+# REQ-05 and REQ-07: several models, a rerun adds one, the user's own entries stay byte-for-byte
+swap() { local m="" id; for id in "$@"; do m="$m,{\"id\":\"$id\",\"name\":\"$id (x)\",\"cmd\":\"srv --alias $id --port \${PORT}\"}"; done
+  merge MODE=llama-swap CFG_FILE="$T/swap.yaml" MODELS="[${m#,}]"; }
+cat >"$T/swap.yaml" <<'EOF'
+# my own setup
+healthCheckTimeout: 900
+models:
+  "mine":
+    name: "My model"
+    # keep this comment
+    cmd: |
+      /opt/llama-server -m /m.gguf
+      --port ${PORT}
+
+  other-mine:
+    cmd: srv --port ${PORT}
+EOF
+cp "$T/swap.yaml" "$T/swap.orig"
+swap a b; swap c
+check "llama-swap: own entries kept byte-for-byte" "$(sed -n '4,13p' "$T/swap.orig")" "$(sed -n '5,14p' "$T/swap.yaml")"
+check "llama-swap: --model a,b then c lists a, b and c" '"a": "b": "c":' "$(grep -oE '^  "[abc]":' "$T/swap.yaml" | tr -d ' ' | tr '\n' ' ' | sed 's/ $//; s/:"/: "/g')"
+check "llama-swap: own healthCheckTimeout kept, globalTTL added" "healthCheckTimeout: 900 globalTTL: 1800" \
+  "$(grep -oE '^(healthCheckTimeout|globalTTL): [0-9]+' "$T/swap.yaml" | tr '\n' ' ' | sed 's/ $//')"
+cp "$T/swap.yaml" "$T/swap.1"; swap c
+check "llama-swap: a rerun with the same model changes nothing" "" "$(diff "$T/swap.1" "$T/swap.yaml")"
+rm -f "$T/new.yaml"; merge MODE=llama-swap CFG_FILE="$T/new.yaml" MODELS='[{"id":"s","name":"S","cmd":"sh -c \"x && exec sleep infinity\"","cmdStop":"sh -c \"x --stop; kill ${PID}\"","proxy":"http://127.0.0.1:8080"}]'
+check "llama-swap: new file has the TTL, health timeout and a Strata entry" "globalTTL: 1800;healthCheckTimeout: 600;\"s\":;cmdStop: |;proxy: http://127.0.0.1:8080" \
+  "$(grep -oE '^(globalTTL|healthCheckTimeout): [0-9]+|"s":|cmdStop: \||proxy: [^ ]+' "$T/new.yaml" | tr '\n' ';' | sed 's/;$//')"
+if command -v llama-swap >/dev/null; then
+  if llama-swap -config "$T/new.yaml" -validate >/dev/null 2>&1 && llama-swap -config "$T/swap.yaml" -validate >/dev/null 2>&1; then pass "llama-swap -validate accepts the files"
+  else fail "llama-swap -validate accepts the files"; fi
+fi
+
+oc_merge() { local m="" id; for id in "$@"; do m="$m,{\"id\":\"$id\",\"name\":\"$id (x)\",\"ctx\":65536}"; done
+  merge MODE=opencode CFG_FILE="$T/opencode.json" MODELS="[${m#,}]" MODEL="$1" BASE_URL=http://127.0.0.1:8090/v1 C7_URL=https://c7; }
+echo '{"share":"disabled","providers":{"mine":{"package":"@opencode/ai/providers/openai-compatible","models":{"m1":{}}}},"compaction":{"auto":true}}' >"$T/opencode.json"
+oc_merge a b; oc_merge c
+oc_get() { node -e 'const c=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); console.log(eval(process.argv[2]))' "$T/opencode.json" "$1"; }
+check "opencode: local models a, b and c, default is the last strong pick" "a,b,c local/c local/c" \
+  "$(oc_get 'Object.keys(c.provider.local.models)+" "+c.model+" "+c.small_model')"
+check "opencode: own keys and V2 providers kept, single-slot settings added" \
+  'disabled {"mine":{"package":"@opencode/ai/providers/openai-compatible","models":{"m1":{}}}} {"background":false,"auto":true} true' \
+  "$(oc_get 'c.share+" "+JSON.stringify(c.providers)+" "+JSON.stringify(c.compaction)+" "+c.agent.title.disable')"
+check "opencode: llama-swap URL, context and V1 permissions" "http://127.0.0.1:8090/v1 65536 8192 allow deny" \
+  "$(oc_get 'c.provider.local.options.baseURL+" "+c.provider.local.models.a.limit.context+" "+c.provider.local.models.a.limit.output+" "+c.permission["*"]+" "+c.permission.execute')"
 
 echo "Questions and choice memory (setup.sh)"
 cut_out setup.sh '^if \[ -z "\$STYLE" \]' 'GSD runs parallel subagents' >"$T/q.sh"; echo true >>"$T/q.sh"
@@ -59,48 +113,93 @@ check "both from last run is the default" "caveman both bmad-init gsd-init" "$(q
 
 echo "Style plugin removal (setup.sh)"
 cut_out setup.sh '^style_on\(\)' '^echo "\$STYLE_WANT" >"\$STYLE_STATE"' >"$T/r.sh"
-r_sh() {  # r_sh "old state" STYLE USE_CLAUDE USE_OC -> calls made, then the new state
+r_sh() {  # r_sh "old state" STYLE -> calls made, then the new state
   echo "$1" >"$T/style.conf"
-  bash -c "set -euo pipefail; CONF_DIR='$T'; STYLE=$2; USE_CLAUDE=$3; USE_OC=$4; OC_CONFIG=x; CFG_JS=x; CAVEMAN_REF=v
+  bash -c "set -euo pipefail; CONF_DIR='$T'; DATA_DIR='$T'; STYLE=$2; OC_CONFIG=x; CFG_JS=x; CAVEMAN_REF=v
     info(){ :; }; warn(){ echo \"warn \$*\"; }; have(){ return 0; }
-    claude(){ echo \"claude \$*\" >&3; }; npx(){ echo \"npx-caveman \${*: -2:1}\" >&3; }; node(){ echo \"node \$MODE \${REMOVE:-} \$PLUGIN\" >&3; }
+    npx(){ echo \"npx-caveman \${*: -2:1} \${CLAUDE_CONFIG_DIR#$T/}\" >&3; }; node(){ echo \"node \$MODE \${REMOVE:-} \$PLUGIN\" >&3; }
     . '$T/r.sh'" 3>&1 | tr '\n' ';'
   tr -s ' ' <"$T/style.conf" | sed 's/^ //'
 }
-check "switch to ponytail removes only caveman" \
-  "claude plugin uninstall caveman@caveman;npx-caveman --uninstall;claude:ponytail oc:ponytail" \
-  "$(r_sh 'claude:caveman oc:caveman claude:ponytail oc:ponytail' ponytail 1 1)"
-check "style none, Claude only removes everything ours" \
-  "claude plugin uninstall ponytail@ponytail;node oc-plugin 1 @dietrichgebert/ponytail;" \
-  "$(r_sh 'claude:ponytail oc:ponytail' none 1 0)"
-check "nothing recorded, nothing removed" "claude:caveman" "$(r_sh '' caveman 1 0)"
+check "switch to ponytail removes only OpenCode caveman, never Claude Code (~/.claude kept out)" \
+  "npx-caveman --uninstall no-claude;oc:ponytail" "$(r_sh 'claude:caveman oc:caveman claude:ponytail oc:ponytail' ponytail)"
+check "style none removes everything ours" \
+  "node oc-plugin 1 @dietrichgebert/ponytail;npx-caveman --uninstall no-claude;" "$(r_sh 'oc:ponytail oc:caveman' none)"
+check "nothing recorded, nothing removed" "oc:caveman" "$(r_sh '' caveman)"
 
-echo "Previous model cleanup (setup.sh)"
-cut_out setup.sh '^# A model picked on an earlier run' '^fi$' >"$T/d.sh"
-d_sh() {  # d_sh LAST_MODEL MODEL_TAG ANSWER -> ollama calls made
-  bash -c "set -euo pipefail; LAST_MODEL='$1'; MODEL_TAG='$2'; ok(){ :; }; warn(){ :; }
-    ask(){ printf -v \"\$1\" '%s' '$3'; }; ollama(){ [ \"\$1\" = rm ] && echo \"rm \$2\" >&3; return 0; }
-    $(sed -n '/^ask_yn()/,/^}/p' setup.sh); . '$T/d.sh'" 3>&1 | tr '\n' ';'
-}
-check "switch + yes deletes the old model" "rm qwen3-coder:30b;" "$(d_sh qwen3-coder:30b qwen4x y)"
-check "switch + Enter keeps the old model" "" "$(d_sh qwen3-coder:30b qwen4x '')"
-check "same model is never offered" "" "$(d_sh qwen4x qwen4x y)"
-
-echo "Model memory (setup.sh --dry-run)"
+echo "Model picks (setup.sh --dry-run)"
 mkdir -p "$T/home/.config/ai-coding-setup"
-dry() { HOME="$T/home" XDG_CONFIG_HOME="$T/home/.config" XDG_DATA_HOME="$T/home/.local/share" \
-  bash setup.sh --dry-run --yes --simulate 32,0,200 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | grep -o 'Model: [^ ]*' | head -1; }
-check "no memory: the recommendation" "Model: qwen3-coder:30b" "$(dry)"
-q4() { HOME="$T/home" XDG_CONFIG_HOME="$T/home/.config" XDG_DATA_HOME="$T/home/.local/share" \
-  bash setup.sh --dry-run --yes --simulate 31,8,600 --model hf.co/bartowski/Qwen4-35B-A3B-GGUF:IQ3_XXS 2>&1 | sed 's/\x1b\[[0-9;]*m//g'; }
-check "Qwen4 3-bit fits 8 GB GPU + 31 GB RAM with 64k context" "context 65536 tokens, thinking: off" "$(q4 | grep -o 'context [0-9]* tokens, thinking: [a-z]*' | head -1)"
-rec8() { HOME="$T/fresh" XDG_CONFIG_HOME="$T/fresh/.config" XDG_DATA_HOME="$T/fresh/.local/share" \
-  bash setup.sh --dry-run --yes --simulate 31,8,600 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | grep -o 'Model: [^ ]*' | head -1; }
-check "8 GB GPU + 31 GB RAM: Qwen4 3-bit recommended" "Model: hf.co/bartowski/Qwen4-35B-A3B-GGUF:IQ3_XXS" "$(rec8)"
-printf 'LAST_MODEL=%q\n' "granite4:tiny-h" >"$T/home/.config/ai-coding-setup/choices.conf"
-check "catalog model from last run is kept" "Model: granite4:tiny-h" "$(dry)"
-printf 'LAST_MODEL=%q\n' "my/custom:tag" >"$T/home/.config/ai-coding-setup/choices.conf"
-check "any Ollama tag from last run is kept" "Model: my/custom:tag" "$(dry)"
+dry() { HOME="$T/home" XDG_CONFIG_HOME="$T/home/.config" XDG_DATA_HOME="$T/home/.local/share" bash setup.sh "$@" 2>&1 | nocolor; }
+picks() { dry --dry-run --yes "$@" | grep -o 'Models: .*' | head -1; }
+check "REQ-01 8 GB NVIDIA + 31 GB RAM: Strata Qwen4 Compact + Qwen3.5 9B on the GPU" "Models: qwen4-35b-a3b-compact qwen3.5-9b-q4" "$(picks --simulate 31,8,600)"
+check "REQ-01 the 9B runs fully on the GPU" "qwen3.5-9b-q4 llama.cpp GPU" "$(dry --dry-run --simulate 31,8,600 | grep -oE 'qwen3.5-9b-q4 +llama.cpp +GPU' | tr -s ' ')"
+out=$(dry --dry-run --simulate 16,0,200)
+check "REQ-02 no GPU, 16 GB: CPU rows only" "Models: qwen3.5-9b-cpu granite-4.0-h-tiny|0" \
+  "$(grep -o 'Models: .*' <<<"$out")|$(grep -cE '^ +[0-9]+\) .* (GPU|GPU\+RAM) ' <<<"$out")"
+out=$(dry --dry-run --simulate 4,0,50)
+check "REQ-03 4 GB: the two smallest, with a warning" "Models: qwen3.5-2b qwen3.5-0.8b|1" "$(grep -o 'Models: .*' <<<"$out")|$(grep -c 'agent work is limited' <<<"$out")"
+out=$(dry --yes --simulate 2,0,10); code=$?
+check "REQ-04 nothing fits: smallest row shown, setup stops" "1|qwen3.5-0.8b does not fit|1" \
+  "$code|$(grep -oE 'qwen3.5-0.8b +does not fit' <<<"$out" | tr -s ' ')|$(grep -c 'No model fits' <<<"$out")"
+check "REQ-05 --model a,b keeps both" "Models: qwen3.5-9b-q4 granite-4.0-h-tiny" "$(picks --simulate 31,8,600 --model qwen3.5-9b-q4,granite-4.0-h-tiny)"
+out=$(dry --dry-run --model nope --simulate 31,8,600); code=$?
+check "REQ-05 unknown id: exit 2 with the valid ids" "2|1|1" "$code|$(grep -c 'Unknown model id: nope' <<<"$out")|$(grep -cx '  qwen3.5-0.8b' <<<"$out")"
+out=$(dry --dry-run --simulate 31,8,20)
+check "REQ-08 low disk: shown as disk, skipped" "1|Models: qwen3-coder-30b-iq3 qwen3.5-9b-q4" \
+  "$(grep -cE 'qwen4-35b-a3b-compact .*disk \(needs 21.0 GB' <<<"$out")|$(grep -o 'Models: .*' <<<"$out")"
+out=$(dry --dry-run --simulate 32,8,600 --mode cpu)
+check "REQ-09 --mode cpu on a GPU machine: CPU rows only" "Models: qwen3-coder-30b-cpu granite-4.0-h-tiny|0" \
+  "$(grep -o 'Models: .*' <<<"$out")|$(grep -cE '^ +[0-9]+\) .* (GPU|GPU\+RAM) ' <<<"$out")"
+dry --dry-run --mode gpux >/dev/null; check "REQ-09 bad --mode: exit 2" "2" "$?"
+pair=$(picks --simulate 30,8,15)
+check "recommended pair is two different models" "Models: qwen3.5-9b-q4 qwen3.5-9b-iq3" "$pair"
+check "24 GB GPU + 16 GB RAM: gpu-band model, not the hybrid 30B" "qwen3.8-27b-q4" "$(picks --simulate 16,24,600 | cut -d' ' -f2)"
+check "8 GB GPU + 16 GB RAM: hybrid 30B IQ3" "qwen3-coder-30b-iq3" "$(picks --simulate 16,8,600 | cut -d' ' -f2)"
+printf 'LAST_MODELS=%q\n' "qwen3.5-2b qwen3.5-0.8b" >"$T/home/.config/ai-coding-setup/choices.conf"
+check "models from the last run are the defaults" "Models: qwen3.5-2b qwen3.5-0.8b" "$(picks --simulate 31,8,600)"
+
+echo "Strata fallback (setup.sh, REQ-06)"
+cut_out setup.sh '^row\(\) ' '^}$' >"$T/c.sh"
+printf '#!/bin/sh\ncase "$*" in *--plan*) echo "Strata: this card is too small for $5"; exit 1 ;; esac\n' >"$T/strata-no"
+printf '#!/bin/sh\nexit 0\n' >"$T/strata-yes"; chmod +x "$T/strata-no" "$T/strata-yes"
+c_sh() {  # c_sh STRATA picks... -> picks after the fallback, then what was printed
+  bash -c "set -euo pipefail; $(sed -n '/^fge()/p; /^fcalc()/p' setup.sh)
+    info(){ echo \"\$*\"; }; ok(){ echo \"ok \$*\"; }; warn(){ echo \"warn \$*\"; }
+    ROWS=(); while IFS= read -r l; do ROWS+=(\"\$l\"); done < <(tail -n +2 models.tsv)
+    VRAM_GB=8; RAM_GB=31; DISK_GB=600; GPU_KIND=nvidia; HW_MODE=''; STRATA='$T/$1'; shift; PICKS=(\"\$@\")
+    . '$T/c.sh'; strata_fallback >'$T/c.out'; echo \"\${PICKS[*]}\"" _ "$@"
+}
+check "REQ-06 Strata refuses: next fitting strong row (llama.cpp Qwen4 IQ3_XXS)" "qwen4-35b-a3b-iq3 qwen3.5-9b-q4" "$(c_sh strata-no qwen4-35b-a3b-compact qwen3.5-9b-q4)"
+check "REQ-06 Strata's reason is printed" "1" "$(grep -c 'too small for compact' "$T/c.out")"
+check "Strata accepts: picks unchanged" "qwen4-35b-a3b-compact qwen3.5-9b-q4" "$(c_sh strata-yes qwen4-35b-a3b-compact qwen3.5-9b-q4)"
+
+echo "opencode wrapper (REQ-07 and the auto-stop)"
+cut_out setup.sh '^WRAP_NOTICE=""' '^fi$' >"$T/w.sh"
+w_sh() {  # writes $T/bin/opencode the way setup.sh does; prints the notice, if any
+  bash -c "set -euo pipefail; ok(){ :; }; warn(){ :; }; BIN_DIR='$T/bin'; OC_WRAPPER='$T/bin/opencode'; WRAP_MARK='# ai-coding-setup wrapper'
+    SRC_DIR=.; OC_REAL='$T/real-opencode'; LS_CONFIG='$T/swap.yaml'; SWAP_URL=x; . '$T/w.sh'; echo \"\$WRAP_NOTICE\""
+}
+mkdir -p "$T/bin"; printf '#!/bin/sh\necho mine\n' >"$T/bin/opencode"; cp "$T/bin/opencode" "$T/own"
+notice=$(w_sh)
+check "REQ-07 own opencode is not overwritten, a notice says how to enable the wrapper" "same|1" \
+  "$(cmp -s "$T/own" "$T/bin/opencode" && echo same)|$(grep -c 'move it away and rerun' <<<"$notice")"
+rm "$T/bin/opencode"; w_sh >/dev/null; w_sh >/dev/null
+check "wrapper written with marker and paths, a rerun rewrites it" "1|0|$T/real-opencode" \
+  "$(grep -c '^# ai-coding-setup wrapper$' "$T/bin/opencode")|$(grep -c '@[A-Z_]*@' "$T/bin/opencode")|$(grep -o "^'[^']*'" "$T/bin/opencode" | tr -d "'")"
+# Fakes for everything the wrapper calls except flock: it must start llama-swap, run OpenCode, then unload and stop.
+mkdir -p "$T/fake"; L="$T/calls"
+printf '#!/bin/sh\ncase "$*" in *health*) [ -e "%s/started" ] ;; *unload*) echo unload >>"%s" ;; esac\n' "$T" "$L" >"$T/fake/curl"
+printf '#!/bin/sh\necho "start ${1##*/} $2 $3 $4 $5" >>"%s"; touch "%s/started"\n' "$L" "$T" >"$T/fake/setsid"
+printf '#!/bin/sh\necho "pkill $*" >>"%s"\n' "$L" >"$T/fake/pkill"
+printf '#!/bin/sh\necho "opencode $*" >>"%s"\n' "$L" >"$T/real-opencode"
+chmod +x "$T/fake/"* "$T/real-opencode"
+PATH="$T/fake:$PATH" XDG_STATE_HOME="$T/state" sh "$T/bin/opencode" run hi; sleep 0.2
+check "wrapper: starts llama-swap on 8090, runs OpenCode, then unloads and stops llama-swap" \
+  "start llama-swap -config $T/swap.yaml -listen 127.0.0.1:8090;opencode run hi;unload;pkill -x llama-swap;" "$(tr '\n' ';' <"$L")"
+rm -f "$L"; flock -s "$T/state/llama-swap/sessions.lock" sleep 3 & sleep 0.2
+PATH="$T/fake:$PATH" XDG_STATE_HOME="$T/state" sh "$T/bin/opencode" second
+check "wrapper: another session open, nothing is stopped" "opencode second;" "$(tr '\n' ';' <"$L")"
+wait
 
 if [ "$HAVE_PWSH" -eq 1 ]; then
   echo "Questions and style removal (setup.ps1)"
@@ -110,14 +209,14 @@ if [ "$HAVE_PWSH" -eq 1 ]; then
 param($T)
 function Info($t) {} function Warn($t) {} function Die($t) { throw $t } function Ask($q, $d) { $d } function Have($c) { $true }
 function Write-Utf8NoBom($p, $t) { [IO.File]::WriteAllText($p, $t) }
-function Run($Exe, $Arguments, [switch]$Quiet) { $script:calls += "$Exe $($Arguments -join ' ')"; 0 }
+function Run($Exe, $Arguments, [switch]$Quiet) { $script:calls += "$Exe $($Arguments -join ' ') $(Split-Path -Leaf $env:CLAUDE_CONFIG_DIR)"; 0 }
 function Invoke-MergeConfig($v) { $script:calls += "merge $($v.MODE) $($v.REMOVE) $($v.PLUGIN)"; 0 }
 $Weak = $false
 $Style = ''; $Workflow = ''; $last = [pscustomobject]@{ style = ''; workflow = '' }; . "$T/q.ps1"; "1 $Style $Workflow $($InitCmds -join ' ')"
 $Style = ''; $Workflow = ''; $last = [pscustomobject]@{ style = 'both'; workflow = 'gsd' }; . "$T/q.ps1"; "2 $Style $Workflow"
 $Style = 'PONYTAIL'; $Workflow = 'GSD'; . "$T/q.ps1"; "3 $Style $Workflow"
 try { $Style = 'bad'; . "$T/q.ps1"; '4 no-stop' } catch { '4 stopped' }
-$DataDir = $T; $OcConfig = 'x'; $CavemanRef = 'v'; $UseClaude = $true; $UseOc = $true; $Style = 'ponytail'; $script:calls = @()
+$DataDir = $T; $OcConfig = 'x'; $CavemanRef = 'v'; $Style = 'ponytail'; $script:calls = @()
 Set-Content "$T/style.txt" 'claude:caveman oc:caveman claude:ponytail oc:ponytail'
 . "$T/r.ps1"; "5 $($script:calls -join ';') | $(Get-Content "$T/style.txt" -Raw)"
 $Style = ''; $Workflow = ''; $last = [pscustomobject]@{ style = ''; workflow = 'both' }; . "$T/q.ps1"; "6 $Workflow $($InitCmds -join ' ')"
@@ -128,20 +227,19 @@ PS
   check "PS1 flags are lowercased" "3 ponytail gsd" "$(sed -n 3p <<<"$out")"
   check "PS1 bad -Style stops" "4 stopped" "$(sed -n 4p <<<"$out")"
   check "PS1 both from last run makes both helpers" "6 both bmad-init gsd-init" "$(grep "^6 " <<<"$out")"
-  check "PS1 switch to ponytail removes only caveman" \
-    "5 claude plugin uninstall caveman@caveman;npx.cmd -y github:JuliusBrussee/caveman#v -- --uninstall --non-interactive | claude:ponytail oc:ponytail" \
-    "$(sed -n 5p <<<"$out")"
+  check "PS1 switch to ponytail removes only OpenCode caveman (~/.claude kept out)" \
+    "5 npx.cmd -y github:JuliusBrussee/caveman#v -- --uninstall --non-interactive no-claude | oc:ponytail" "$(sed -n 5p <<<"$out")"
 
-  echo "Model memory (setup.ps1 -DryRun, Windows env faked)"
+  echo "Model picks (setup.ps1 -DryRun, Windows env faked)"
   mkdir -p "$T/win"
-  dry_ps() { OS=Windows_NT LOCALAPPDATA="$T/win" USERPROFILE="$T/win" APPDATA="$T/win" \
-    pwsh -NoProfile -File setup.ps1 -DryRun -Yes -Simulate 32,0,200 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | grep -o 'Model: [^ ]*' | head -1; }
-  check "PS1 no memory: the recommendation" "Model: qwen3-coder:30b" "$(dry_ps)"
-  q4_ps=$(OS=Windows_NT LOCALAPPDATA="$T/win" USERPROFILE="$T/win" APPDATA="$T/win" pwsh -NoProfile -File setup.ps1 -DryRun -Yes -Simulate 31,8,600 \
-    -Model hf.co/bartowski/Qwen4-35B-A3B-GGUF:IQ3_XXS 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | grep -o 'context [0-9]* tokens, thinking: [a-z]*' | head -1)
-  check "PS1 Qwen4 3-bit fits 8 GB GPU + 31 GB RAM with 64k context" "context 65536 tokens, thinking: off" "$q4_ps"
-  mkdir -p "$T/win/ai-coding-setup"; echo '{ "model": "granite4:tiny-h" }' >"$T/win/ai-coding-setup/choices.json"
-  check "PS1 model from last run is kept" "Model: granite4:tiny-h" "$(dry_ps)"
+  dry_ps() { OS=Windows_NT LOCALAPPDATA="$T/win" USERPROFILE="$T/win" APPDATA="$T/win" pwsh -NoProfile -File setup.ps1 -DryRun -Yes "$@" 2>&1 | nocolor; }
+  check "PS1 REQ-01" "Models: qwen4-35b-a3b-compact qwen3.5-9b-q4" "$(dry_ps -Simulate 31,8,600 | grep -o 'Models: .*')"
+  check "PS1 REQ-02" "Models: qwen3.5-9b-cpu granite-4.0-h-tiny" "$(dry_ps -Simulate 16,0,200 | grep -o 'Models: .*')"
+  check "PS1 REQ-08" "Models: qwen3-coder-30b-iq3 qwen3.5-9b-q4" "$(dry_ps -Simulate 31,8,20 | grep -o 'Models: .*')"
+  check "PS1 REQ-09" "Models: qwen3-coder-30b-cpu granite-4.0-h-tiny" "$(dry_ps -Simulate 32,8,600 -Mode cpu | grep -o 'Models: .*')"
+  dry_ps -Simulate 31,8,600 -Model nope >/dev/null; check "PS1 REQ-05 unknown id: exit 2" "2" "$?"
+  mkdir -p "$T/win/ai-coding-setup"; echo '{ "models": "qwen3.5-2b" }' >"$T/win/ai-coding-setup/choices.json"
+  check "PS1 models from the last run are the defaults" "Models: qwen3.5-2b" "$(dry_ps -Simulate 31,8,600 | grep -o 'Models: .*')"
 fi
 
 echo
