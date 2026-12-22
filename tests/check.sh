@@ -201,6 +201,8 @@ check "REQ-06 the refused id is recorded (never the default model)" "qwen4-35b-a
 check "Strata accepts: picks unchanged" "qwen4-35b-a3b-compact qwen3.5-9b-q4" "$(c_sh "$T/strata-yes" qwen4-35b-a3b-compact qwen3.5-9b-q4)"
 check "Strata missing: not run, same notice as setup.ps1, next strong row" "qwen4-35b-a3b-iq3 qwen3.5-9b-q4|1|0" \
   "$(c_sh false qwen4-35b-a3b-compact qwen3.5-9b-q4)|$(grep -c 'Strata is missing: qwen4-35b-a3b-compact cannot run\.' "$T/c.out")|$(grep -c 'refuses' "$T/c.out")"
+check "REQ-06 a refused replacement candidate is recorded too (never the default model)" "qwen4-35b-a3b-iq3|qwen4-35b-a3b-balanced qwen4-35b-a3b-compact" \
+  "$(c_sh "$T/strata-no" qwen4-35b-a3b-balanced)|$(cat "$T/c.ref")"
 cut_out setup.sh '^STRONG=""' '>"\$CHOICES"$' >"$T/dl.sh"
 mkdir -p "$T/dl"; printf '#!/bin/sh\nexit 1\n' >"$T/strata-fail"; printf '#!/bin/sh\nexit 0\n' >"$T/dl/llama"
 printf '#!/bin/sh\necho "$*" >>"%s/dl/launches"\n' "$T" >"$T/strata-log"; printf '#!/bin/sh\ncase "$*" in *--stop*) exit 1 ;; esac\n' >"$T/strata-stopfail"
@@ -230,7 +232,7 @@ pend "$P gone-model"; out=$(dl_sh "$T/strata-yes" qwen3.5-9b-q4)
 check "a pending model left out of the picks (or gone from the catalog) is no longer pending nor the default" "default qwen3.5-9b-q4|LAST_MODELS=qwen3.5-9b-q4|LAST_PENDING=''" "$(grep '^default' <<<"$out")|$(choices)"
 pend "$P"; KEEP=qwen3.5-9b-q4 dl_sh "$T/strata-yes" qwen3.5-9b-q4 >/dev/null
 check "a pending model hidden by --mode stays pending" "LAST_MODELS=qwen3.5-9b-q4|LAST_PENDING=$P" "$(choices)"
-pend "$P"; out=$(KEEP=qwen3.5-9b-q4 REFUSED=$P dl_sh "$T/strata-yes" qwen3.5-9b-q4)
+pend "$P"; out=$(MODEL_OVERRIDE=qwen3.5-9b-q4 REFUSED=$P dl_sh "$T/strata-yes" qwen3.5-9b-q4)
 check "a pending model Strata refused is no longer pending nor the default" "default qwen3.5-9b-q4|LAST_MODELS=qwen3.5-9b-q4|LAST_PENDING=''" "$(grep '^default' <<<"$out")|$(choices)"
 pend "$P"; MODEL_OVERRIDE=qwen3.5-2b dl_sh "$T/strata-yes" qwen3.5-2b >/dev/null
 check "--model does not drop a pending model" "LAST_MODELS=qwen3.5-9b-q4\\ qwen3.5-2b|LAST_PENDING=$P" "$(choices)"
@@ -384,10 +386,21 @@ PS
   F=qwen3.5-9b-q4; dl_ps() { pwsh -NoProfile -File "$T/dlt.ps1" "$T" "$@"; }
   check "PS1 a pending model left out of the picks (or gone from the catalog) is no longer pending nor the default" "$F|$F|" "$(dl_ps 0 "$P gone-model" "$F $P" "$F")"
   check "PS1 a pending model hidden by -Mode stays pending" "$F|$F|$P" "$(dl_ps 0 "$P" "$F" "$F")"
-  check "PS1 a pending model Strata refused is no longer pending nor the default" "$F|$F|" "$(dl_ps 0 "$P" "$F" "$F" "$P")"
+  check "PS1 a pending model Strata refused is no longer pending nor the default" "$F|$F|" "$(dl_ps 0 "$P" "$F $P" "$F" "$P" "$F")"
   check "PS1 -Model does not drop a pending model" "$P|$F qwen3.5-2b|$P" "$(dl_ps 0 "$P" "$F $P" qwen3.5-2b "" qwen3.5-2b)"
   check "PS1 a pending model whose launch fails again stays pending" "$P|$F|$P" "$(dl_ps 1 "$P" "$F $P" "$F $P")"
   check "PS1 a pending model that launches is saved as downloaded" "$P|$F $P|" "$(dl_ps 0 "$P" "$F $P" "$F $P")"
+
+  sed -n '/^function Resolve-Strata/,/^}/p' setup.ps1 >"$T/rs.ps1"
+  cat >"$T/rst.ps1" <<'PS'
+param($T)
+function Test-Strata($r) { $false } function Test-ModeOk($m) { $true } function Get-Fit($r) { 'ok' } function Ok {}
+$Rows = Import-Csv ./models.tsv -Delimiter "`t"; function Find-Row($id) { $Rows | Where-Object { $_.id -eq $id } | Select-Object -First 1 }
+. "$T/rs.ps1"; $Refused = @(); $p = Resolve-Strata @('qwen4-35b-a3b-balanced')
+"$p|$Refused"
+PS
+  check "PS1 a refused replacement candidate is recorded too (never the default model)" \
+    "qwen4-35b-a3b-iq3|qwen4-35b-a3b-balanced qwen4-35b-a3b-compact" "$(pwsh -NoProfile -File "$T/rst.ps1" "$T")"
 
   echo "Windows wrapper gate (opencode-wrapper.ps1, F5)"
   # Another wrapper holds the gate for 2 s (in its unload and stop): this one must not probe /health before it is released.

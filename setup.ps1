@@ -195,7 +195,7 @@ function Resolve-Strata([string[]]$Picks) {
         foreach ($c in $Rows) {
             if ($c.id -eq $id) { $after = $true; continue }
             if (-not $after -or $c.role -ne 'strong' -or -not (Test-ModeOk $c.mode) -or (Get-Fit $c) -ne 'ok' -or $Picks -contains $c.id -or $new -contains $c.id) { continue }
-            if ($c.engine -eq 'strata' -and -not (Test-Strata $c)) { continue }
+            if ($c.engine -eq 'strata' -and -not (Test-Strata $c)) { $script:Refused += $c.id; continue }
             $new += $c.id; Ok "Using $($c.id) instead of $id"; break
         }
     }

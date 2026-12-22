@@ -15,7 +15,16 @@ review_loop_iteration: 0
 followup_review_recommended: false
 context: []
 warnings: [multiple-goals]
-deferred: []
+deferred:
+  - summary: >-
+      With --model / -Model, a pending (never downloaded) Strata model can still be the OpenCode default model.
+    evidence: |-
+      Pending ids stay in KEEP / $keep, which feeds STRONG. Same behaviour before this change (commit 3434fa1), and
+      README step 6 says a pending model stays the default. The intent drops only ids the run offered; --model offers
+      none. Moving the default to an installed model in such a run is a product choice.
+    location: >-
+      setup.sh:399, setup.ps1:398
+    severity: medium
 ---
 
 <intent-contract>
@@ -36,6 +45,7 @@ Oneshot: two root causes, a few lines each, plus tests and docs.
 - `--model` / `-Model` skips the model question, so it drops no pending id.
 - Strata missing (install failed) counts as replaced, like a refusal: the id is dropped.
 - The Windows wrapper already had the start gate; unchanged.
+- Follow-up review: a Strata candidate refused during replacement joins `REFUSED` / `$Refused` too. `--model` counts nothing as left out, but a model Strata refuses in that run is still dropped (this corrects the `--model` note above).
 
 ## Plan Change Log
 
@@ -51,6 +61,14 @@ Oneshot: two root causes, a few lines each, plus tests and docs.
   - `[low]` `[patch]` no test for a refused pending id — patched: tests in both ports.
   - `[low]` `[patch]` map's "Covers" list not updated — patched.
 
+### 2026-12-22 — Review pass (follow-up)
+- verdicts: 4 findings — high 0, medium 2, low 2, false 0, maybe-false 0
+- findings:
+  - `[medium]` `[defer]` with `--model` / `-Model` a pending, never downloaded model can still be the default — real; same as before this change (3434fa1) and documented (README step 6); the intent drops only ids the run offered. The map sentence that said otherwise was fixed with the map patch below.
+  - `[medium]` `[patch]` a replacement candidate Strata refuses was not recorded, so a pending model just refused could become the default and stay pending — patched: both ports add it to `REFUSED` / `$Refused`; one check per port, both fail on the previous commit.
+  - `[low]` `[patch]` the refused-model checks could not fail on "nor the default" — patched: the pending id is now in `KEEP` and only `REFUSED` excludes it; both fail when that filter is removed.
+  - `[low]` `[patch]` the map said `--model` drops no pending id, but a picked one that Strata refuses is dropped — patched: wording.
+
 ## Verification
 
 **Commands:**
@@ -60,23 +78,25 @@ Oneshot: two root causes, a few lines each, plus tests and docs.
 
 Status: built
 
-Summary: a pending Strata model that is left out or replaced is no longer retried or made the default; two OpenCode sessions opened together on Linux start llama-swap once.
+Summary: a pending Strata model that is left out or replaced is no longer retried or made the default; two OpenCode sessions opened together on Linux start llama-swap once. The follow-up pass also records replacement candidates that Strata refuses.
 
 Files changed:
-- `setup.sh`, `setup.ps1`: drop such pending ids from the saved list and from the default model choice.
+- `setup.sh`, `setup.ps1`: drop such pending ids from the saved list and from the default model choice; record refused replacement candidates.
 - `opencode-wrapper.sh`: exclusive `start.lock` around the health check and the start.
 - `tests/check.sh`: checks for both fixes.
 - `README.md`, `docs/CODEBASE_MAP.md`: documentation.
 
-Review findings: 5 patched (1 medium, 4 low), 0 deferred, 1 rejected (double start when llama-swap needs over 5 s to answer: unlikely, same limit on Windows, a fix needs process tracking).
+Review findings (follow-up pass): 3 patched (1 medium, 2 low), 1 deferred (medium: a `--model` run can keep a never downloaded model as default), 0 rejected. First pass: 5 patched (1 medium, 4 low), 1 rejected (double start when llama-swap needs over 5 s to answer: unlikely, same limit on Windows, a fix needs process tracking).
 
-Follow-up review recommendation: false (no high and only one medium entry patched).
+Follow-up review recommendation: false (this pass patched no high finding).
 
 Verification:
-- `tests/check.sh` with shellcheck and pwsh: all 115 checks pass. The first version's left-out and double-start checks failed on the old code.
+- `tests/check.sh` with shellcheck and pwsh: all 117 checks pass.
+- The two new candidate checks fail on the previous commit's setup scripts; the refused checks fail when the default filter is removed.
 - `tests/smoke.sh`: all pass.
 - `setup.sh --dry-run --simulate 31,8,600`: picks unchanged.
 
 Residual risks:
 - Not run on Windows PowerShell 5.1 or with a real Strata launch.
 - A dropped model's entry already written to the llama-swap and OpenCode configs stays selectable.
+- The deferred `--model` default above.

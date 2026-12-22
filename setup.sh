@@ -175,7 +175,7 @@ strata_fallback() {
       row "$r"
       if [ "$R_ID" = "$refused" ]; then after=1; continue; fi
       [ "$after" = 1 ] && [ "$R_ROLE" = strong ] && mode_ok "$R_MODE" && [ "$(fit)" = ok ] && ! picked "$R_ID" || continue
-      if [ "$R_ENGINE" = strata ] && ! strata_ok; then continue; fi
+      if [ "$R_ENGINE" = strata ] && ! strata_ok; then REFUSED="$REFUSED $R_ID"; continue; fi
       PICKS[i]=$R_ID; ok "Using $R_ID instead of $refused"; break
     done
   done
