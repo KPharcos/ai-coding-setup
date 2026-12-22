@@ -395,7 +395,7 @@ if [ -n "$STRATA" ]; then
 fi
 [ "${#PICKS[@]}" -gt 0 ] || die "No model left to install."
 # OpenCode's default: among all installed models (this run's and earlier ones), the first in the catalog's strong rows.
-STRONG=""
+STRONG=""; for id in $LAST_PENDING; do [[ -z "$MODEL_OVERRIDE" && " $KEEP " == *" $id "* && " ${PICKS[*]} " != *" $id "* ]] && REFUSED="$REFUSED $id"; done  # offered, not picked: no longer pending (--model asks nothing)
 for r in "${ROWS[@]}"; do row "$r"; [ "$R_ROLE" = strong ] && [[ " ${PICKS[*]} $KEEP " == *" $R_ID "* && " $REFUSED " != *" $R_ID "* ]] && { STRONG=$R_ID; break; }; done
 STRONG="${STRONG:-${PICKS[0]}}"
 find_row "$STRONG"; STRONG_CTX=$R_CTX
@@ -418,7 +418,7 @@ for id in "${PICKS[@]}"; do
   ok "$id ready"
 done
 ALL_MODELS="$LAST_MODELS"; for id in "${PICKS[@]}"; do [[ " $ALL_MODELS $FAILED " == *" $id "* ]] || ALL_MODELS="$ALL_MODELS $id"; done
-PENDING=""; for id in $LAST_PENDING $FAILED; do [[ " $ALL_MODELS $PENDING " == *" $id "* ]] || PENDING="$PENDING $id"; done; printf 'LAST_STYLE=%q\nLAST_WORKFLOW=%q\nLAST_MODELS=%q\nLAST_PENDING=%q\n' "$STYLE" "$WORKFLOW" "${ALL_MODELS# }" "${PENDING# }" >"$CHOICES"
+PENDING=""; for id in $LAST_PENDING $FAILED; do ! find_row "$id" || [[ " $ALL_MODELS $PENDING $REFUSED " == *" $id "* ]] || PENDING="$PENDING $id"; done; printf 'LAST_STYLE=%q\nLAST_WORKFLOW=%q\nLAST_MODELS=%q\nLAST_PENDING=%q\n' "$STYLE" "$WORKFLOW" "${ALL_MODELS# }" "${PENDING# }" >"$CHOICES"
 
 # ---------------------------------------------------- llama-swap + OpenCode ---
 step "llama-swap and OpenCode config"

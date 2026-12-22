@@ -201,15 +201,17 @@ check "REQ-06 the refused id is recorded (never the default model)" "qwen4-35b-a
 check "Strata accepts: picks unchanged" "qwen4-35b-a3b-compact qwen3.5-9b-q4" "$(c_sh "$T/strata-yes" qwen4-35b-a3b-compact qwen3.5-9b-q4)"
 check "Strata missing: not run, same notice as setup.ps1, next strong row" "qwen4-35b-a3b-iq3 qwen3.5-9b-q4|1|0" \
   "$(c_sh false qwen4-35b-a3b-compact qwen3.5-9b-q4)|$(grep -c 'Strata is missing: qwen4-35b-a3b-compact cannot run\.' "$T/c.out")|$(grep -c 'refuses' "$T/c.out")"
-cut_out setup.sh '^step "Downloading models' '>"\$CHOICES"$' >"$T/dl.sh"
+cut_out setup.sh '^STRONG=""' '>"\$CHOICES"$' >"$T/dl.sh"
 mkdir -p "$T/dl"; printf '#!/bin/sh\nexit 1\n' >"$T/strata-fail"; printf '#!/bin/sh\nexit 0\n' >"$T/dl/llama"
 printf '#!/bin/sh\necho "$*" >>"%s/dl/launches"\n' "$T" >"$T/strata-log"; printf '#!/bin/sh\ncase "$*" in *--stop*) exit 1 ;; esac\n' >"$T/strata-stopfail"
 chmod +x "$T/strata-fail" "$T/dl/llama" "$T/strata-log" "$T/strata-stopfail"
 dl_sh() {  # dl_sh STRATA picks... -> what the download loop prints; it reads and writes $T/dl/choices.conf like a real run
   bash -c "set -euo pipefail; step(){ :; }; info(){ :; }; ok(){ echo \"ok \$*\"; }; warn(){ echo \"warn \$*\"; }; die(){ echo die; exit 1; }
+    $(sed -n '/^fge()/p; /^fcalc()/p' setup.sh)
     ROWS=(); while IFS= read -r l; do ROWS+=(\"\$l\"); done < <(tail -n +2 models.tsv); . '$T/c.sh'
-    LAST_MODELS=''; LAST_PENDING=''; [ -f '$T/dl/choices.conf' ] && . '$T/dl/choices.conf'
-    STRATA='$1'; LC_DIR='$T/dl'; CHOICES='$T/dl/choices.conf'; STYLE=caveman; WORKFLOW=bmad; FAILED=''; shift; PICKS=(\"\$@\"); . '$T/dl.sh'" _ "$@"
+    LAST_MODELS=''; LAST_PENDING=''; REFUSED=\"\${REFUSED-}\"; MODEL_OVERRIDE=\"\${MODEL_OVERRIDE-}\"; DISK_GB=600; [ -f '$T/dl/choices.conf' ] && . '$T/dl/choices.conf'
+    KEEP=\"\${KEEP-\$LAST_MODELS \$LAST_PENDING}\"
+    STRATA='$1'; LC_DIR='$T/dl'; CHOICES='$T/dl/choices.conf'; STYLE=caveman; WORKFLOW=bmad; FAILED=''; shift; PICKS=(\"\$@\"); . '$T/dl.sh'; echo \"default \$STRONG\"" _ "$@"
 }
 choices() { grep -E '^LAST_(MODELS|PENDING)=' "$T/dl/choices.conf" | tr '\n' '|' | sed 's/|$//'; }
 out=$(dl_sh "$T/strata-fail" qwen4-35b-a3b-compact qwen3.5-9b-q4)
@@ -222,6 +224,18 @@ check "F2 the next run without --model still picks it (still to download), launc
   "$(grep -o 'Models: .*' <<<"$out")|$(grep -c 'still to download: qwen4-35b-a3b-compact' <<<"$out")|$(grep -c 'nothing new to download' <<<"$out")|$(grep -c '^launch --family qwen4-35b-a3b --model compact ' "$T/dl/launches")|$(choices)"
 rm "$T/dl/choices.conf"; out=$(dl_sh "$T/strata-stopfail" qwen4-35b-a3b-compact)
 check "F2 a failing 'launch --stop' alone is not a failed pre-launch: the id is saved" "0|LAST_MODELS=qwen4-35b-a3b-compact|LAST_PENDING=''" "$(grep -c '^warn' <<<"$out")|$(choices)"
+pend() { printf 'LAST_MODELS=%q\nLAST_PENDING=%q\n' qwen3.5-9b-q4 "$1" >"$T/dl/choices.conf"; }
+P=qwen4-35b-a3b-compact
+pend "$P gone-model"; out=$(dl_sh "$T/strata-yes" qwen3.5-9b-q4)
+check "a pending model left out of the picks (or gone from the catalog) is no longer pending nor the default" "default qwen3.5-9b-q4|LAST_MODELS=qwen3.5-9b-q4|LAST_PENDING=''" "$(grep '^default' <<<"$out")|$(choices)"
+pend "$P"; KEEP=qwen3.5-9b-q4 dl_sh "$T/strata-yes" qwen3.5-9b-q4 >/dev/null
+check "a pending model hidden by --mode stays pending" "LAST_MODELS=qwen3.5-9b-q4|LAST_PENDING=$P" "$(choices)"
+pend "$P"; out=$(KEEP=qwen3.5-9b-q4 REFUSED=$P dl_sh "$T/strata-yes" qwen3.5-9b-q4)
+check "a pending model Strata refused is no longer pending nor the default" "default qwen3.5-9b-q4|LAST_MODELS=qwen3.5-9b-q4|LAST_PENDING=''" "$(grep '^default' <<<"$out")|$(choices)"
+pend "$P"; MODEL_OVERRIDE=qwen3.5-2b dl_sh "$T/strata-yes" qwen3.5-2b >/dev/null
+check "--model does not drop a pending model" "LAST_MODELS=qwen3.5-9b-q4\\ qwen3.5-2b|LAST_PENDING=$P" "$(choices)"
+pend "$P"; dl_sh "$T/strata-fail" qwen3.5-9b-q4 "$P" >/dev/null
+check "a pending model whose launch fails again stays pending" "LAST_MODELS=qwen3.5-9b-q4|LAST_PENDING=$P" "$(choices)"
 
 echo "llama.cpp install (setup.sh, stubbed download)"
 cut_out setup.sh '^LLAMA_SERVER="\$LC_DIR/llama-server"' '^fi$' >"$T/lc.sh"
@@ -305,6 +319,12 @@ rm -f "$L"; touch "$T/started"; flock -s "$T/state/llama-swap/sessions.lock" sle
 PATH="$T/fake:$PATH" XDG_STATE_HOME="$T/state" sh "$T/bin/opencode" second
 check "wrapper: another session open, nothing is stopped" "opencode second;" "$(tr '\n' ';' <"$L")"
 wait
+# Two sessions opened together while llama-swap takes 0.5 s to answer /health.
+rm -f "$L" "$T/started"; cp "$T/fake/setsid" "$T/setsid.orig"
+printf '#!/bin/sh\necho start >>"%s"; sleep 0.5; touch "%s/started"\n' "$L" "$T" >"$T/fake/setsid"
+for i in 1 2; do PATH="$T/fake:$PATH" XDG_STATE_HOME="$T/state" sh "$T/bin/opencode" "$i" & done; wait
+check "wrapper: two sessions opened together start llama-swap once" "1|2" "$(grep -c '^start' "$L")|$(grep -c '^opencode' "$L")"
+mv "$T/setsid.orig" "$T/fake/setsid"
 D="$T/it's & co"; mkdir -p "$D/bin"; cp "$T/real-opencode" "$D/opencode"
 W_BIN="$D/bin" W_REAL="$D/opencode" W_CFG="$D/swap.yaml" w_sh >/dev/null
 rm -f "$L" "$T/started"; PATH="$T/fake:$PATH" XDG_STATE_HOME="$T/state" sh "$D/bin/opencode" run hi
@@ -348,6 +368,26 @@ PS
   check "PS1 F8 the environment is restored after the uninstall" "7 True /real True" "$(grep '^7 ' <<<"$out")"
   check "PS1 F1 the wrapper is never the real OpenCode (trailing separators on PATH and BinDir)" "$T/f1/real/opencode" \
     "$(pwsh -NoProfile -Command "\$env:PATH = '$T/f1/bin/:$T/f1/real'; \$BinDir = '$T/f1/bin/'; $(sed -n '/^function Get-OcReal/p' setup.ps1); Get-OcReal")"
+
+  # The default model, download loop and saved choices, with a Strata that launches (0) or not (1).
+  cut_out setup.ps1 "^if \(-not .Picks.Count\) \{ Die 'No model left" '^Write-Utf8NoBom .choicesFile' >"$T/dl.ps1"
+  cat >"$T/dlt.ps1" <<'PS'
+param($T, $Code, $Pending, $Keep, $Pick, $Ref, $Model)
+function Step {} function Info {} function Ok {} function Warn {} function Die($m) { throw $m }
+function Run($f, $a, [switch]$Quiet) { if ($f -eq 'strata') { [int]$Code } else { 0 } }
+function Write-Utf8NoBom($p, $s) { $j = $s | ConvertFrom-Json; "$Strong|$($j.models)|$($j.pending)" }
+$Rows = Import-Csv ./models.tsv -Delimiter "`t"; function Find-Row($id) { $Rows | Where-Object { $_.id -eq $id } | Select-Object -First 1 }
+$lastIds = @('qwen3.5-9b-q4'); $lastPending = @($Pending -split ' '); $keep = @($Keep -split ' '); $Picks = @($Pick -split ' ')
+$Refused = @($Ref | Where-Object { $_ }); $failed = @(); $Strata = 'strata'; $LcDir = $T; $DiskGB = 600; $Style = ''; $Workflow = ''; $choicesFile = ''
+. "$T/dl.ps1"
+PS
+  F=qwen3.5-9b-q4; dl_ps() { pwsh -NoProfile -File "$T/dlt.ps1" "$T" "$@"; }
+  check "PS1 a pending model left out of the picks (or gone from the catalog) is no longer pending nor the default" "$F|$F|" "$(dl_ps 0 "$P gone-model" "$F $P" "$F")"
+  check "PS1 a pending model hidden by -Mode stays pending" "$F|$F|$P" "$(dl_ps 0 "$P" "$F" "$F")"
+  check "PS1 a pending model Strata refused is no longer pending nor the default" "$F|$F|" "$(dl_ps 0 "$P" "$F" "$F" "$P")"
+  check "PS1 -Model does not drop a pending model" "$P|$F qwen3.5-2b|$P" "$(dl_ps 0 "$P" "$F $P" qwen3.5-2b "" qwen3.5-2b)"
+  check "PS1 a pending model whose launch fails again stays pending" "$P|$F|$P" "$(dl_ps 1 "$P" "$F $P" "$F $P")"
+  check "PS1 a pending model that launches is saved as downloaded" "$P|$F $P|" "$(dl_ps 0 "$P" "$F $P" "$F $P")"
 
   echo "Windows wrapper gate (opencode-wrapper.ps1, F5)"
   # Another wrapper holds the gate for 2 s (in its unload and stop): this one must not probe /health before it is released.

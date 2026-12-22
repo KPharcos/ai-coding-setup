@@ -393,7 +393,7 @@ if (@($Picks | Where-Object { (Find-Row $_).engine -eq 'strata' }).Count) {
     $Picks = Resolve-Strata $Picks
     if (-not @($Picks | Where-Object { (Find-Row $_).engine -eq 'strata' }).Count) { $Strata = '' }
 }
-if (-not $Picks.Count) { Die 'No model left to install.' }
+if (-not $Picks.Count) { Die 'No model left to install.' }; $Refused += @($lastPending | Where-Object { -not $Model -and $keep -contains $_ -and $Picks -notcontains $_ })  # offered, not picked: no longer pending (-Model asks nothing)
 # OpenCode's default: among all installed models (this run's and earlier ones), the first in the catalog's strong rows.
 $Strong = ($Rows | Where-Object { $_.role -eq 'strong' -and (@($Picks) + @($keep)) -contains $_.id -and $Refused -notcontains $_.id } | Select-Object -First 1).id
 if (-not $Strong) { $Strong = $Picks[0] }
@@ -414,7 +414,7 @@ foreach ($id in $Picks) {
     } elseif ((Run (Join-Path $LcDir 'llama.exe') @('download', '-hf', $r.hf, '--no-mmproj')) -ne 0) { Die "Could not download $id ($($r.hf))." }
     Ok "$id ready"
 }
-$allModels = @(@($lastIds) + @($Picks | Where-Object { $failed -notcontains $_ }) | Select-Object -Unique); $pending = @(@($lastPending) + @($failed) | Where-Object { $allModels -notcontains $_ } | Select-Object -Unique)
+$allModels = @(@($lastIds) + @($Picks | Where-Object { $failed -notcontains $_ }) | Select-Object -Unique); $pending = @(@($lastPending) + @($failed) | Where-Object { (Find-Row $_) -and $allModels -notcontains $_ -and $Refused -notcontains $_ } | Select-Object -Unique)
 Write-Utf8NoBom $choicesFile ([ordered]@{ style = $Style; workflow = $Workflow; models = ($allModels -join ' '); pending = ($pending -join ' ') } | ConvertTo-Json)
 
 # ==================================================== llama-swap + OpenCode ===

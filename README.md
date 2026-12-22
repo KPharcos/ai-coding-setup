@@ -60,7 +60,9 @@ remove it yourself).
 6. **Downloads the picked models** now (llama.cpp: `llama download -hf ...` into the Hugging Face cache;
    Strata: one launch and stop), so the first request only loads the model. A Strata model whose launch fails is
    remembered as pending, not as installed: it stays a default pick (and the default model) on the next run,
-   which launches it again until a launch works (the first OpenCode request also tries). A failing stop after a
+   which launches it again until a launch works (the first OpenCode request also tries). Leave it out when
+   the setup asks for models, or have it replaced (Strata refuses it or is missing), and later runs no longer
+   retry it or make it the default; an entry already written to the configs stays. A failing stop after a
    good launch does not count as a failure.
 7. **Writes the configs**, keeping what you have (`.bak` backups). A config file that cannot be parsed is
    copied to `<file>.invalid` (a warning names it) before the setup starts it fresh; later merges do not touch

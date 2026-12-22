@@ -13,11 +13,15 @@ mkdir -p "$STATE"
 exec 9>"$STATE/sessions.lock"
 flock -s 9
 
+# One session at a time checks and starts: two opened together would both find no /health and start llama-swap twice.
+exec 8>"$STATE/start.lock"
+flock 8
 if ! curl -sf -o /dev/null "$URL/health"; then
   setsid '@LLAMA_SWAP@' -config '@CONFIG@' -listen "127.0.0.1:$PORT" \
-    >"$STATE/llama-swap.log" 2>&1 </dev/null 9>&- &
+    >"$STATE/llama-swap.log" 2>&1 </dev/null 8>&- 9>&- &
   for _ in $(seq 50); do curl -sf -o /dev/null "$URL/health" && break; sleep 0.1; done
 fi
+exec 8>&-
 
 cleanup() {
   flock -u 9
