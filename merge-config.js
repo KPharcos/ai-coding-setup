@@ -1,5 +1,5 @@
 // Merges ai-coding-setup's settings into existing config files (keeps a .bak copy). Used by setup.sh and setup.ps1.
-// MODE=opencode | oc-plugin | json-defaults | llama-swap, the rest comes in environment variables.
+// MODE=opencode | oc-plugin | json-set | llama-swap, the rest comes in environment variables.
 const fs = require('fs'), path = require('path'), e = process.env;
 function read(f) {
   if (!fs.existsSync(f)) return null;
@@ -18,6 +18,15 @@ function load(f) {
   }
 }
 function save(f, o) { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, typeof o === 'string' ? o : JSON.stringify(o, null, 2) + '\n'); }
+// Set our values over the user's, and name every value that was replaced (.bak is rewritten by a later merge).
+function force(o, values, name) {
+  for (const [k, v] of Object.entries(values)) {
+    if (o[k] !== undefined && JSON.stringify(o[k]) !== JSON.stringify(v))
+      console.error(`NOTE: ${e.CFG_FILE}: ${name}${k} was ${JSON.stringify(o[k])}, now ${JSON.stringify(v)}`);
+    o[k] = v;
+  }
+  return o;
+}
 const models = JSON.parse(e.MODELS || '[]');
 
 if (e.MODE === 'opencode') {
@@ -42,10 +51,10 @@ if (e.MODE === 'opencode') {
   c.model = 'local/' + e.MODEL;
   c.small_model = 'local/' + e.MODEL;
   // One model slot: a background summary request evicts the prompt cache, and hybrid models (Qwen4) then reread the whole prompt.
-  c.compaction = Object.assign({ background: false }, c.compaction);
+  c.compaction = force(Object.assign({}, c.compaction), { background: false }, 'compaction.');
   // Same reason: the title agent sends its own request to that slot. Off means sessions keep the default title.
   c.agent = c.agent || {};
-  c.agent.title = Object.assign({ disable: true }, c.agent.title);
+  c.agent.title = force(Object.assign({}, c.agent.title), { disable: true }, 'agent.title.');
   c.mcp = c.mcp || {};
   const m = { type: 'remote', url: e.C7_URL, enabled: true };
   if (e.C7_KEY) m.headers = { CONTEXT7_API_KEY: e.C7_KEY };
@@ -89,12 +98,9 @@ if (e.MODE === 'opencode') {
     if (!c.plugin.length) delete c.plugin;
     save(e.CFG_FILE, c);
   }
-} else if (e.MODE === 'json-defaults') {
-  // DEFAULTS (JSON): set only where missing, the user's own values win. OVERRIDE (JSON): always set (ours).
-  const c = load(e.CFG_FILE), d = JSON.parse(e.DEFAULTS || '{}');
-  for (const k of Object.keys(d)) if (c[k] === undefined) c[k] = d[k];
-  Object.assign(c, JSON.parse(e.OVERRIDE || '{}'));
-  save(e.CFG_FILE, c);
+} else if (e.MODE === 'json-set') {
+  // VALUES (JSON): always set; the user's other keys stay.
+  save(e.CFG_FILE, force(load(e.CFG_FILE), JSON.parse(e.VALUES), ''));
 } else if (e.MODE === 'llama-swap') {
   // Text edit, not a YAML round trip: every line we do not own stays byte-for-byte (BOM and line endings too).
   // We own only the model blocks we wrote (marked by the MARK line) whose id is in MODELS ({id, name, cmd,

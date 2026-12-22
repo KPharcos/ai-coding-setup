@@ -55,12 +55,14 @@ remove it yourself).
    **llama-swap** into `~/.local/bin`. llama-swap is skipped when already there; llama.cpp is installed again
    only when the build variant changes (new GPU or driver) or an earlier download did not finish.
 5. Installs **Strata** with its official installer (pinned to release `v0.2.36`), only when a Strata row is
-   picked. Strata's own `--plan` check runs first; if it refuses the machine, the next fitting strong row is used
+   picked. Strata's own `--plan` check runs first; if it refuses the machine or has no engine for the graphics card
+   (Radeon before RX 6000, NVIDIA before GTX 10), the next fitting strong row is used
    instead.
 6. **Downloads the picked models** now (llama.cpp: `llama download -hf ...` into the Hugging Face cache;
    Strata: one launch and stop), so the first request only loads the model. A Strata model whose launch fails is
    remembered as pending, not as installed: it stays a default pick (and the default model) on the next run,
-   which launches it again until a launch works (the first OpenCode request also tries). Leave it out when
+   which launches it again until a launch works (the first OpenCode request also tries). A run with `--model`
+   that does not name it keeps it pending, but makes a picked or installed model the default. Leave it out when
    the setup asks for models, or have it replaced (Strata refuses it or is missing), and later runs no longer
    retry it or make it the default; an entry already written to the configs stays. A failing stop after a
    good launch does not count as a failure.
@@ -73,7 +75,8 @@ remove it yourself).
    - `~/.config/opencode/opencode.json`: a provider `local` (llama-swap at `http://127.0.0.1:8090/v1`) with
      every picked model as `local/<id>`; the strong pick is the default model and the small model (one model
      slot, so no swapping mid-session). Your own keys and providers are kept. Background compaction and the
-     title agent are off (they would queue behind the main request). Context7 MCP is added. The `ollama` provider
+     title agent are switched off on every run, also when you turned them on (they would queue behind the main
+     request); the setup prints each value it replaces. Context7 MCP is added. The `ollama` provider
      an older version of this setup wrote (only the model `local-coder`) is removed; any other `ollama` provider stays.
    - **All permissions by default**, in the V1 format (`"permission": {...}`) that OpenCode V1 and V2 both
      read; your own rules stay after it and still win. **Code Mode is off** (`execute` denied): local models
@@ -104,10 +107,12 @@ remove it yourself).
    - BMAD: **`bmad-init [dir]`** installs BMAD Method v7 (method module, OpenCode) into a project.
    - GSD: **`gsd-init [dir]`** installs GSD (`@opengsd/gsd-core@1`) into the project's `.opencode/`.
      GSD needs Node 24+. It also saves GSD defaults in `~/.gsd/defaults.json` for a local model: sequential
-     execution (`parallelization: false`), `model_profile: inherit` and no subagent timeout. Keys you set
-     yourself are kept; `context_window` follows the strong model.
+     execution (`parallelization: false`), `model_profile: inherit` and no subagent timeout;
+     `context_window` follows the strong model. These replace your own values on every run (the setup prints each
+     one); your other keys are kept.
 12. **Checks the installation** at the end: Node, OpenCode 2, llama-server, llama-swap, Strata (if used), the
-   wrapper, the OpenCode config, one llama-swap entry per model, the helpers and the style plugins.
+   wrapper, the OpenCode config, one llama-swap entry per model, the helpers and the style plugins. On Windows it
+   also warns when another `opencode` on the system PATH (nvm-windows, for one) comes before the wrapper.
 
 ## Daily use
 

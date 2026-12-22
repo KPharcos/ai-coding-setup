@@ -182,10 +182,10 @@ function Get-RunsOn($r) { if ($r.engine -eq 'strata') { 'GPU+RAM' } elseif ($r.a
 function Test-Strata($r) {
     if (-not $script:Strata) { Warn "Strata is missing: $($r.id) cannot run."; return $false }
     $fm = $r.hf -split ':'; $out = & $script:Strata launch --family $fm[0] --model $fm[1] --plan --no-tui --yes 2>&1
-    if ($LASTEXITCODE -eq 0) { return $true }
+    if ($LASTEXITCODE -eq 0 -and "$out" -notmatch '(gfx|sm_)[0-9a-f]+: no engine build') { return $true }
     Warn "Strata refuses $($r.id):"; $out | Select-Object -Last 5 | ForEach-Object { Info "  $_" }; return $false
 }
-# A Strata pick that Strata's own --plan check refuses is replaced by the next fitting strong row (and never becomes the default).
+# A Strata pick that Strata's own --plan check refuses (or has no engine for: only a warning there, exit 0) is replaced by the next fitting strong row (and never becomes the default).
 function Resolve-Strata([string[]]$Picks) {
     $new = @()
     foreach ($id in $Picks) {
@@ -326,6 +326,7 @@ function Invoke-MergeConfig([hashtable]$Vars) {
 Step 'OpenCode'
 # The real OpenCode: anything but our wrapper in .local\bin (full paths, so a trailing \ or other spelling still matches).
 function Get-OcReal { Get-Command opencode -All -CommandType Application -ErrorAction SilentlyContinue | Where-Object { [IO.Path]::GetFullPath((Split-Path $_.Source)).TrimEnd('\', '/') -ne [IO.Path]::GetFullPath($BinDir).TrimEnd('\', '/') } | Select-Object -First 1 -ExpandProperty Source }
+function Get-OcDir([string]$PathList) { $PathList -split ';' | Where-Object { $d = $_; $d -and @('ps1', 'cmd', 'exe', 'bat', 'com' | Where-Object { Test-Path -LiteralPath "$d/opencode.$_" -PathType Leaf -ErrorAction SilentlyContinue }).Count } | Select-Object -First 1 }  # first folder with an 'opencode' command in a PATH string
 function Test-OcV2 { $o = Get-OcReal; $o -and ((& $o --version 2>$null | Select-Object -First 1) -match '^(opencode )?v?2\.') }
 # V2 lives in @opencode/cli (opencode-ai is legacy V1); pinned to the major so a V3 cannot break the setup.
 # Runs, not just exists: npm 12+ skips install scripts by default (its postinstall fetches the binary),
@@ -394,8 +395,8 @@ if (@($Picks | Where-Object { (Find-Row $_).engine -eq 'strata' }).Count) {
     if (-not @($Picks | Where-Object { (Find-Row $_).engine -eq 'strata' }).Count) { $Strata = '' }
 }
 if (-not $Picks.Count) { Die 'No model left to install.' }; $Refused += @($lastPending | Where-Object { -not $Model -and $keep -contains $_ -and $Picks -notcontains $_ })  # offered, not picked: no longer pending (-Model asks nothing)
-# OpenCode's default: among all installed models (this run's and earlier ones), the first in the catalog's strong rows.
-$Strong = ($Rows | Where-Object { $_.role -eq 'strong' -and (@($Picks) + @($keep)) -contains $_.id -and $Refused -notcontains $_.id } | Select-Object -First 1).id
+# OpenCode's default: among this run's picks and the installed models (not a pending one left out), the first in the catalog's strong rows.
+$Strong = ($Rows | Where-Object { $_.role -eq 'strong' -and (@($Picks) + @($keep | Where-Object { $lastPending -notcontains $_ })) -contains $_.id -and $Refused -notcontains $_.id } | Select-Object -First 1).id
 if (-not $Strong) { $Strong = $Picks[0] }
 $StrongCtx = [int](Find-Row $Strong).ctx
 $needGB = 0; foreach ($id in $Picks) { if ($lastIds -notcontains $id) { $needGB += [double](Find-Row $id).size_gb } }
@@ -528,11 +529,10 @@ exit $LASTEXITCODE
 }
 if ($UseGsd) {
     # One local model answers one request at a time: run GSD plans one after another, every agent on the session
-    # model, no subagent timeout (GSD default: 5 min). Keys you set yourself are kept. context_window follows the model.
+    # model, no subagent timeout (GSD default: 5 min). These win over your own values. context_window follows the model.
     $gsdHome = $env:GSD_HOME; if (-not $gsdHome) { $gsdHome = $env:USERPROFILE }
-    if ((Invoke-MergeConfig @{ MODE = 'json-defaults'; CFG_FILE = (Join-Path $gsdHome '.gsd\defaults.json');
-            DEFAULTS = '{"parallelization":false,"model_profile":"inherit","subagent_timeout":2147483647}';
-            OVERRIDE = "{`"context_window`":$StrongCtx}" }) -eq 0) {
+    if ((Invoke-MergeConfig @{ MODE = 'json-set'; CFG_FILE = (Join-Path $gsdHome '.gsd\defaults.json');
+            VALUES = "{`"parallelization`":false,`"model_profile`":`"inherit`",`"subagent_timeout`":2147483647,`"context_window`":$StrongCtx}" }) -eq 0) {
         Ok "GSD defaults: sequential, local model for all agents, context $StrongCtx, no subagent timeout"
     } else { Warn 'Could not write GSD defaults.' }
     Write-Utf8NoBom (Join-Path $DataDir 'gsd-init.ps1') @'
@@ -589,11 +589,11 @@ Step 'Done'
 Info "Models     : $($Picks -join ' ') (default: local/$Strong; switch in OpenCode with /models)"
 Info "OpenCode   : run 'opencode' in a project folder; the model starts on the first request"
 Info '             and stops after 30 idle minutes or when the last opencode exits.'
-if ($WrapNotice) { Info "Wrapper    : $WrapNotice" }
-Info "Style      : $Style"
+if ($WrapNotice) { Info "Wrapper    : $WrapNotice" }; Info "Style      : $Style"
+$ocDir = Get-OcDir ([Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User'))  # a new terminal's order: system PATH first
+if ($ocDir -and -not $WrapNotice -and $ocDir.TrimEnd('\', '/') -ne $BinDir) { Warn "A new terminal finds the 'opencode' in $ocDir before the wrapper, so the local models would not start. Move $ocDir from the system PATH to the end of your user PATH (needs administrator rights), or start $OcWrapper instead." }
 if ($UseBmad) { Info "BMAD       : 'bmad-init' in a project folder, then say 'bmad setup' to the agent"; Info 'Tips       : small changes: /bmad-build <what to change>; one fresh chat per story, keep stories small.' }
 if ($UseGsd) { Info "GSD        : 'gsd-init' in a project folder, then run /gsd-new-project (or /gsd-onboard)"; Info 'Tips       : one fresh chat per phase, keep phases small.' }
 Info '             For big cross-file changes a cloud model still does better.'
-Info 'Open a NEW terminal so PATH changes apply.'
-Info "Log: $LogFile"
+Info 'Open a NEW terminal so PATH changes apply.'; Info "Log: $LogFile"
 try { Stop-Transcript | Out-Null } catch {}

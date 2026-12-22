@@ -47,6 +47,16 @@ Oneshot: two root causes, a few lines each, plus tests and docs.
 - The Windows wrapper already had the start gate; unchanged.
 - Follow-up review: a Strata candidate refused during replacement joins `REFUSED` / `$Refused` too. `--model` counts nothing as left out, but a model Strata refuses in that run is still dropped (this corrects the `--model` note above).
 
+### Deferred items decided by the user (2026-12-22)
+
+Covers this plan's `deferred` list and the one in `plan-opencode-only-rewrite.md`; all are closed.
+
+- `--model` with a pending model: the default is a picked or installed model; the pending one stays pending.
+- Strata `--plan` (checked in v0.2.36): memory shortage only says "may run slower" and exits 0, which does not mean "cannot run", so it is not judged. A card without an engine build is named exactly and now counts as a refusal.
+- Windows PATH: setup.ps1 warns at the end when another `opencode` comes before the wrapper.
+- Single-slot OpenCode and GSD settings: the setup's values win on every run; each replaced value is printed.
+- `.bak` lost after a second merge: already closed by F9 (`.invalid`).
+
 ## Plan Change Log
 
 ## Review Triage Log

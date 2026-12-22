@@ -45,9 +45,11 @@ merge MODE=oc-plugin REMOVE=1 CFG_FILE="$T/oc.json" PLUGIN=./plugins/caveman; me
 check "plugin remove drops an empty list" '{"model":"m"}' "$(json "$T/oc.json")"
 merge MODE=oc-plugin REMOVE=1 CFG_FILE="$T/none.json" PLUGIN=$P
 check "plugin remove does not create a missing file" "no" "$([ -e "$T/none.json" ] && echo yes || echo no)"
-echo '{"context_window":65536,"subagent_timeout":600000}' >"$T/gsd.json"
-merge MODE=json-defaults CFG_FILE="$T/gsd.json" DEFAULTS='{"parallelization":false,"subagent_timeout":1}' OVERRIDE='{"context_window":32768}'
-check "json-defaults keeps user keys, override wins" '{"context_window":32768,"subagent_timeout":600000,"parallelization":false}' "$(json "$T/gsd.json")"
+echo '{"context_window":65536,"subagent_timeout":600000,"mine":1}' >"$T/gsd.json"
+gsd_set() { merge MODE=json-set CFG_FILE="$T/gsd.json" VALUES='{"parallelization":false,"subagent_timeout":1,"context_window":65536}' 2>&1; }
+out=$(gsd_set)
+check "json-set: our values win, each replaced one is named, other keys stay" "{\"context_window\":65536,\"subagent_timeout\":1,\"mine\":1,\"parallelization\":false}|NOTE: $T/gsd.json: subagent_timeout was 600000, now 1" "$(json "$T/gsd.json")|$out"
+check "json-set: a rerun replaces nothing" "" "$(gsd_set)"
 
 # REQ-05 and REQ-07: several models, a rerun adds one, the user's own entries stay byte-for-byte
 swap() { local m="" id; for id in "$@"; do m="$m,{\"id\":\"$id\",\"name\":\"$id (x)\",\"cmd\":\"srv --alias $id --port \${PORT}\"}"; done
@@ -94,14 +96,14 @@ fi
 
 oc_merge() { local m="" id; for id in "$@"; do m="$m,{\"id\":\"$id\",\"name\":\"$id (x)\",\"ctx\":65536}"; done
   merge MODE=opencode CFG_FILE="$T/opencode.json" MODELS="[${m#,}]" MODEL="$1" BASE_URL=http://127.0.0.1:8090/v1 C7_URL=https://c7; }
-echo '{"share":"disabled","providers":{"mine":{"package":"@opencode/ai/providers/openai-compatible","models":{"m1":{}}}},"compaction":{"auto":true}}' >"$T/opencode.json"
-oc_merge a b; oc_merge c
+echo '{"share":"disabled","providers":{"mine":{"package":"@opencode/ai/providers/openai-compatible","models":{"m1":{}}}},"compaction":{"auto":true,"background":true},"agent":{"title":{"disable":false,"model":"x"}}}' >"$T/opencode.json"
+oc_merge a b 2>"$T/oc.note"; oc_merge c 2>>"$T/oc.note"
 oc_get() { node -e 'const c=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); console.log(eval(process.argv[2]))' "$T/opencode.json" "$1"; }
 check "opencode: local models a, b and c, default is the last strong pick" "a,b,c local/c local/c" \
   "$(oc_get 'Object.keys(c.provider.local.models)+" "+c.model+" "+c.small_model')"
-check "opencode: own keys and V2 providers kept, single-slot settings added" \
-  'disabled {"mine":{"package":"@opencode/ai/providers/openai-compatible","models":{"m1":{}}}} {"background":false,"auto":true} true' \
-  "$(oc_get 'c.share+" "+JSON.stringify(c.providers)+" "+JSON.stringify(c.compaction)+" "+c.agent.title.disable')"
+check "opencode: own keys and V2 providers kept, single-slot settings win and are named once" \
+  'disabled {"mine":{"package":"@opencode/ai/providers/openai-compatible","models":{"m1":{}}}} {"auto":true,"background":false} {"disable":true,"model":"x"} compaction.background was true, now false;agent.title.disable was false, now true;' \
+  "$(oc_get 'c.share+" "+JSON.stringify(c.providers)+" "+JSON.stringify(c.compaction)+" "+JSON.stringify(c.agent.title)') $(sed 's/^NOTE: [^ ]*: //' "$T/oc.note" | tr '\n' ';')"
 check "opencode: llama-swap URL, context and V1 permissions" "http://127.0.0.1:8090/v1 65536 8192 allow deny" \
   "$(oc_get 'c.provider.local.options.baseURL+" "+c.provider.local.models.a.limit.context+" "+c.provider.local.models.a.limit.output+" "+c.permission["*"]+" "+c.permission.execute')"
 echo '{"provider":{"ollama":{"name":"Ollama (local)","models":{"local-coder":{}}},"mine":{"models":{"x":{}}}}}' >"$T/opencode.json"; oc_merge a
@@ -201,6 +203,11 @@ check "REQ-06 the refused id is recorded (never the default model)" "qwen4-35b-a
 check "Strata accepts: picks unchanged" "qwen4-35b-a3b-compact qwen3.5-9b-q4" "$(c_sh "$T/strata-yes" qwen4-35b-a3b-compact qwen3.5-9b-q4)"
 check "Strata missing: not run, same notice as setup.ps1, next strong row" "qwen4-35b-a3b-iq3 qwen3.5-9b-q4|1|0" \
   "$(c_sh false qwen4-35b-a3b-compact qwen3.5-9b-q4)|$(grep -c 'Strata is missing: qwen4-35b-a3b-compact cannot run\.' "$T/c.out")|$(grep -c 'refuses' "$T/c.out")"
+printf '#!/bin/sh\necho "  [!] $GPU_ARCH. It may not start on this card."\n' >"$T/strata-warn"; chmod +x "$T/strata-warn"
+check "Strata has no engine for the card (a warning, exit 0): next strong row" "qwen4-35b-a3b-iq3|qwen4-35b-a3b-iq3" \
+  "$(GPU_ARCH='gfx1010: no engine build for it (RDNA 2, 3 and 4 cards only)' c_sh "$T/strata-warn" qwen4-35b-a3b-compact)|$(GPU_ARCH='sm_52: no engine build for a card older than Pascal' c_sh "$T/strata-warn" qwen4-35b-a3b-compact)"
+check "Strata warnings that do not rule the card out: pick unchanged" "qwen4-35b-a3b-compact|qwen4-35b-a3b-compact" \
+  "$(GPU_ARCH='Compact: may run slower' c_sh "$T/strata-warn" qwen4-35b-a3b-compact)|$(GPU_ARCH='this AMD card: no engine build for it' c_sh "$T/strata-warn" qwen4-35b-a3b-compact)"
 check "REQ-06 a refused replacement candidate is recorded too (never the default model)" "qwen4-35b-a3b-iq3|qwen4-35b-a3b-balanced qwen4-35b-a3b-compact" \
   "$(c_sh "$T/strata-no" qwen4-35b-a3b-balanced)|$(cat "$T/c.ref")"
 cut_out setup.sh '^STRONG=""' '>"\$CHOICES"$' >"$T/dl.sh"
@@ -234,8 +241,8 @@ pend "$P"; KEEP=qwen3.5-9b-q4 dl_sh "$T/strata-yes" qwen3.5-9b-q4 >/dev/null
 check "a pending model hidden by --mode stays pending" "LAST_MODELS=qwen3.5-9b-q4|LAST_PENDING=$P" "$(choices)"
 pend "$P"; out=$(MODEL_OVERRIDE=qwen3.5-9b-q4 REFUSED=$P dl_sh "$T/strata-yes" qwen3.5-9b-q4)
 check "a pending model Strata refused is no longer pending nor the default" "default qwen3.5-9b-q4|LAST_MODELS=qwen3.5-9b-q4|LAST_PENDING=''" "$(grep '^default' <<<"$out")|$(choices)"
-pend "$P"; MODEL_OVERRIDE=qwen3.5-2b dl_sh "$T/strata-yes" qwen3.5-2b >/dev/null
-check "--model does not drop a pending model" "LAST_MODELS=qwen3.5-9b-q4\\ qwen3.5-2b|LAST_PENDING=$P" "$(choices)"
+pend "$P"; out=$(MODEL_OVERRIDE=qwen3.5-2b dl_sh "$T/strata-yes" qwen3.5-2b)
+check "--model does not drop a pending model, but an installed one is the default" "default qwen3.5-9b-q4|LAST_MODELS=qwen3.5-9b-q4\\ qwen3.5-2b|LAST_PENDING=$P" "$(grep '^default' <<<"$out")|$(choices)"
 pend "$P"; dl_sh "$T/strata-fail" qwen3.5-9b-q4 "$P" >/dev/null
 check "a pending model whose launch fails again stays pending" "LAST_MODELS=qwen3.5-9b-q4|LAST_PENDING=$P" "$(choices)"
 
@@ -387,10 +394,16 @@ PS
   check "PS1 a pending model left out of the picks (or gone from the catalog) is no longer pending nor the default" "$F|$F|" "$(dl_ps 0 "$P gone-model" "$F $P" "$F")"
   check "PS1 a pending model hidden by -Mode stays pending" "$F|$F|$P" "$(dl_ps 0 "$P" "$F" "$F")"
   check "PS1 a pending model Strata refused is no longer pending nor the default" "$F|$F|" "$(dl_ps 0 "$P" "$F $P" "$F" "$P" "$F")"
-  check "PS1 -Model does not drop a pending model" "$P|$F qwen3.5-2b|$P" "$(dl_ps 0 "$P" "$F $P" qwen3.5-2b "" qwen3.5-2b)"
+  check "PS1 -Model does not drop a pending model, but an installed one is the default" "$F|$F qwen3.5-2b|$P" "$(dl_ps 0 "$P" "$F $P" qwen3.5-2b "" qwen3.5-2b)"
   check "PS1 a pending model whose launch fails again stays pending" "$P|$F|$P" "$(dl_ps 1 "$P" "$F $P" "$F $P")"
   check "PS1 a pending model that launches is saved as downloaded" "$P|$F $P|" "$(dl_ps 0 "$P" "$F $P" "$F $P")"
 
+  sed -n '/^function Test-Strata/,/^}/p' setup.ps1 >"$T/ts.ps1"
+  check "PS1 Strata has no engine for the card (a warning, exit 0): refused; other warnings: not" "False True" "$(for g in 'gfx1010: no engine build for it' 'Compact: may run slower'; do
+    GPU_ARCH=$g pwsh -NoProfile -Command "function Warn {} function Info {} . '$T/ts.ps1'; \$Strata = '$T/strata-warn'; Test-Strata ([pscustomobject]@{ id = 'x'; hf = 'a:b' })"; done | tr '\n' ' ' | sed 's/ $//')"
+  mkdir -p "$T/p/none" "$T/p/npm" "$T/p/bin"; touch "$T/p/npm/opencode.ps1" "$T/p/bin/opencode.cmd"
+  check "PS1 the first folder with an opencode command on PATH" "$T/p/npm|$T/p/bin|" "$(pwsh -NoProfile -Command "$(sed -n '/^function Get-OcDir/p' setup.ps1)
+    \"\$(Get-OcDir '$T/p/none;;$T/p/gone;$T/p/npm;$T/p/bin')|\$(Get-OcDir '$T/p/none;$T/p/bin;$T/p/npm')|\$(Get-OcDir '$T/p/none')\"")"
   sed -n '/^function Resolve-Strata/,/^}/p' setup.ps1 >"$T/rs.ps1"
   cat >"$T/rst.ps1" <<'PS'
 param($T)

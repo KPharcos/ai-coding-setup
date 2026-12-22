@@ -163,8 +163,8 @@ mode_ok() { if [ -n "$HW_MODE" ]; then [ "$1" = "$HW_MODE" ]; else [ "$1" = cpu 
 fit() { if ! fge "$VRAM_GB" "$R_VRAM" || ! fge "$RAM_GB" "$R_RAM"; then echo no; elif [[ " ${LAST_MODELS:-} " == *" $R_ID "* ]] || fge "$DISK_GB" "$(fcalc "$R_SIZE+3")"; then echo ok; else echo disk; fi; }
 picked() { case " ${PICKS[*]:-} " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
 runs_on() { case "$R_ENGINE $R_ARGS" in strata*) echo GPU+RAM ;; *"-ngl 999"*) echo GPU ;; *"-ngl 0"*) echo CPU ;; *) echo GPU+RAM ;; esac; }
-strata_ok() { local out; [ "$STRATA" = false ] && { warn "Strata is missing: $R_ID cannot run."; return 1; }; out=$("$STRATA" launch --family "${R_HF%%:*}" --model "${R_HF#*:}" --plan --no-tui --yes 2>&1) && return 0; warn "Strata refuses $R_ID:"; printf '%s\n' "$out" | tail -5 | sed 's/^/      /'; return 1; }
-# A Strata pick that Strata's own --plan check refuses is replaced by the next fitting strong row.
+strata_ok() { local out; [ "$STRATA" = false ] && { warn "Strata is missing: $R_ID cannot run."; return 1; }; out=$("$STRATA" launch --family "${R_HF%%:*}" --model "${R_HF#*:}" --plan --no-tui --yes 2>&1) && ! grep -qE '(gfx|sm_)[0-9a-f]+: no engine build' <<<"$out" && return 0; warn "Strata refuses $R_ID:"; printf '%s\n' "$out" | tail -5 | sed 's/^/      /'; return 1; }
+# A Strata pick that Strata's own --plan check refuses (or has no engine for: only a warning there, exit 0) is replaced by the next fitting strong row.
 strata_fallback() {
   local i r refused after
   for i in "${!PICKS[@]}"; do
@@ -394,9 +394,9 @@ if [ -n "$STRATA" ]; then
   [ "$R_ENGINE" = strata ] || STRATA=""
 fi
 [ "${#PICKS[@]}" -gt 0 ] || die "No model left to install."
-# OpenCode's default: among all installed models (this run's and earlier ones), the first in the catalog's strong rows.
+# OpenCode's default: among this run's picks and the installed models (not a pending one left out), the first in the catalog's strong rows.
 STRONG=""; for id in $LAST_PENDING; do [[ -z "$MODEL_OVERRIDE" && " $KEEP " == *" $id "* && " ${PICKS[*]} " != *" $id "* ]] && REFUSED="$REFUSED $id"; done  # offered, not picked: no longer pending (--model asks nothing)
-for r in "${ROWS[@]}"; do row "$r"; [ "$R_ROLE" = strong ] && [[ " ${PICKS[*]} $KEEP " == *" $R_ID "* && " $REFUSED " != *" $R_ID "* ]] && { STRONG=$R_ID; break; }; done
+for r in "${ROWS[@]}"; do row "$r"; [ "$R_ROLE" = strong ] && [[ (" ${PICKS[*]} " == *" $R_ID "* || (" $KEEP " == *" $R_ID "* && " $LAST_PENDING " != *" $R_ID "*)) && " $REFUSED " != *" $R_ID "* ]] && { STRONG=$R_ID; break; }; done
 STRONG="${STRONG:-${PICKS[0]}}"
 find_row "$STRONG"; STRONG_CTX=$R_CTX
 NEED_GB=0; for id in "${PICKS[@]}"; do find_row "$id"; [[ " $LAST_MODELS " == *" $id "* ]] || NEED_GB=$(fcalc "$NEED_GB+$R_SIZE"); done
@@ -523,10 +523,9 @@ EOF
 fi
 if wf_has gsd; then
   # One local model answers one request at a time: run GSD plans one after another, every agent on the session
-  # model, no subagent timeout (GSD default: 5 min). Keys you set yourself are kept. context_window follows the model.
-  MODE=json-defaults CFG_FILE="${GSD_HOME:-$HOME}/.gsd/defaults.json" \
-    DEFAULTS='{"parallelization":false,"model_profile":"inherit","subagent_timeout":2147483647}' \
-    OVERRIDE="{\"context_window\":$STRONG_CTX}" node "$CFG_JS" \
+  # model, no subagent timeout (GSD default: 5 min). These win over your own values. context_window follows the model.
+  MODE=json-set CFG_FILE="${GSD_HOME:-$HOME}/.gsd/defaults.json" \
+    VALUES="{\"parallelization\":false,\"model_profile\":\"inherit\",\"subagent_timeout\":2147483647,\"context_window\":$STRONG_CTX}" node "$CFG_JS" \
     && ok "GSD defaults: sequential, local model for all agents, context $STRONG_CTX, no subagent timeout" || warn "Could not write GSD defaults."
   cat >"$BIN_DIR/gsd-init" <<'EOF'
 #!/usr/bin/env bash
