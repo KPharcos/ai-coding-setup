@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Fast checks for setup.sh and setup.ps1, no installs: lint, parse, config merger,
-# question/choice logic, style plugin removal, model memory (via --dry-run).
+# Fast checks for setup.sh and setup.ps1, no installs: lint, parse, the model catalog, config merger,
+# question/choice logic, style plugin removal, model picks (via --dry-run), Strata fallback, the opencode wrapper.
 # Usage: bash tests/check.sh     (shellcheck and pwsh are used when on PATH, else skipped)
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
@@ -13,21 +13,29 @@ check() { if [ "$2" = "$3" ]; then pass "$1"; else fail "$1"; printf '       exp
 # Cut the lines between two patterns (inclusive) out of a file
 # (patterns go through ENVIRON: awk -v would eat their backslashes)
 cut_out() { A="$2" B="$3" awk '$0 ~ ENVIRON["A"] {f=1} f {print} f && $0 ~ ENVIRON["B"] {exit}' "$1"; }
+nocolor() { sed 's/\x1b\[[0-9;]*m//g'; }
 
 echo "Lint and parse"
-if bash -n setup.sh; then pass "setup.sh syntax"; else fail "setup.sh syntax"; fi
+if bash -n setup.sh && sh -n opencode-wrapper.sh; then pass "setup.sh and opencode-wrapper.sh syntax"; else fail "setup.sh and opencode-wrapper.sh syntax"; fi
+if node --check merge-config.js; then pass "merge-config.js syntax"; else fail "merge-config.js syntax"; fi
 if command -v shellcheck >/dev/null; then
-  if shellcheck -S warning setup.sh tests/check.sh; then pass "shellcheck"; else fail "shellcheck"; fi
+  if shellcheck -S warning setup.sh opencode-wrapper.sh tests/check.sh tests/smoke.sh; then pass "shellcheck"; else fail "shellcheck"; fi
 else echo "  skip shellcheck (not installed)"; fi
 HAVE_PWSH=0; command -v pwsh >/dev/null && HAVE_PWSH=1
 if [ "$HAVE_PWSH" -eq 1 ]; then
-  out=$(pwsh -NoProfile -Command '$t=$null;$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path ./setup.ps1),[ref]$t,[ref]$e); $e | ForEach-Object { "{0}: {1}" -f $_.Extent.StartLineNumber, $_.Message }')
-  check "setup.ps1 parses" "" "$out"
+  out=$(pwsh -NoProfile -Command 'foreach ($f in "./setup.ps1", "./opencode-wrapper.ps1") { $t=$null;$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f),[ref]$t,[ref]$e); $e | ForEach-Object { "{0} {1}: {2}" -f $f, $_.Extent.StartLineNumber, $_.Message } }')
+  check "setup.ps1 and opencode-wrapper.ps1 parse" "" "$out"
 else echo "  skip setup.ps1 checks (pwsh not installed)"; fi
+for f in setup.sh setup.ps1; do n=$(wc -l <"$f"); [ "$n" -lt 600 ] && pass "$f under 600 lines ($n)" || fail "$f under 600 lines ($n)"; done
+
+echo "Model catalog (models.tsv)"
+check "every row has 10 tab-separated columns" "" "$(awk -F'\t' 'NF != 10 {print NR}' models.tsv)"
+check "an id always has the same engine, ctx, hf and args" "" \
+  "$(awk -F'\t' 'NR > 1 {v = $4 FS $8 FS $9 FS $10; if (($1 in s) && s[$1] != v) print $1; s[$1] = v}' models.tsv)"
+check "modes and roles are known" "" "$(awk -F'\t' 'NR > 1 && ($2 !~ /^(gpu|cpu|hybrid)$/ || $3 !~ /^(strong|fast)$/ || $4 !~ /^(llama\.cpp|strata)$/) {print NR}' models.tsv)"
 
 echo "Config merger (merge-config.js)"
-awk '/^cat >"\$CFG_JS" <<'"'"'JS'"'"'$/{f=1;next} /^JS$/{f=0} f' setup.sh >"$T/merge.js"
-merge() { env "$@" node "$T/merge.js"; }
+merge() { env "$@" node merge-config.js; }
 json() { node -e 'process.stdout.write(JSON.stringify(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))))' "$1"; }
 P=@dietrichgebert/ponytail
 echo '{"model":"m","plugin":["./plugins/caveman"]}' >"$T/oc.json"
@@ -40,6 +48,70 @@ check "plugin remove does not create a missing file" "no" "$([ -e "$T/none.json"
 echo '{"context_window":65536,"subagent_timeout":600000}' >"$T/gsd.json"
 merge MODE=json-defaults CFG_FILE="$T/gsd.json" DEFAULTS='{"parallelization":false,"subagent_timeout":1}' OVERRIDE='{"context_window":32768}'
 check "json-defaults keeps user keys, override wins" '{"context_window":32768,"subagent_timeout":600000,"parallelization":false}' "$(json "$T/gsd.json")"
+
+# REQ-05 and REQ-07: several models, a rerun adds one, the user's own entries stay byte-for-byte
+swap() { local m="" id; for id in "$@"; do m="$m,{\"id\":\"$id\",\"name\":\"$id (x)\",\"cmd\":\"srv --alias $id --port \${PORT}\"}"; done
+  merge MODE=llama-swap CFG_FILE="$T/swap.yaml" MODELS="[${m#,}]"; }
+cat >"$T/swap.yaml" <<'EOF'
+# my own setup
+healthCheckTimeout: 900
+models:
+  "mine":
+    name: "My model"
+    # keep this comment
+    cmd: |
+      /opt/llama-server -m /m.gguf
+      --port ${PORT}
+
+  other-mine:
+    cmd: srv --port ${PORT}
+EOF
+cp "$T/swap.yaml" "$T/swap.orig"
+swap a b; swap c
+check "llama-swap: own entries kept byte-for-byte" "$(sed -n '4,13p' "$T/swap.orig")" "$(sed -n '5,14p' "$T/swap.yaml")"
+check "llama-swap: --model a,b then c lists a, b and c" '"a": "b": "c":' "$(grep -oE '^  "[abc]":' "$T/swap.yaml" | tr -d ' ' | tr '\n' ' ' | sed 's/ $//; s/:"/: "/g')"
+check "llama-swap: own healthCheckTimeout kept, globalTTL added" "healthCheckTimeout: 900 globalTTL: 1800" \
+  "$(grep -oE '^(healthCheckTimeout|globalTTL): [0-9]+' "$T/swap.yaml" | tr '\n' ' ' | sed 's/ $//')"
+cp "$T/swap.yaml" "$T/swap.1"; swap c
+check "llama-swap: a rerun with the same model changes nothing" "" "$(diff "$T/swap.1" "$T/swap.yaml")"
+rm -f "$T/new.yaml"; merge MODE=llama-swap CFG_FILE="$T/new.yaml" MODELS='[{"id":"s","name":"S","cmd":"sh -c \"x && exec sleep infinity\"","cmdStop":"sh -c \"x --stop; kill ${PID}\"","proxy":"http://127.0.0.1:8080"}]'
+check "llama-swap: new file has the TTL, health timeout and a Strata entry" "globalTTL: 1800;healthCheckTimeout: 600;\"s\":;cmdStop: |;proxy: http://127.0.0.1:8080" \
+  "$(grep -oE '^(globalTTL|healthCheckTimeout): [0-9]+|"s":|cmdStop: \||proxy: [^ ]+' "$T/new.yaml" | tr '\n' ';' | sed 's/;$//')"
+# A user's CRLF file with a BOM, keys with a colon and an own entry named like a catalog id
+printf '\xef\xbb\xbf# mine\r\nmodels:\r\n  "gpt-oss-20b:high":\r\n    cmd: srv high\r\n  gpt-oss-20b:low:\r\n    cmd: srv low\r\n  "a":\r\n    cmd: my own a\r\n' >"$T/crlf.yaml"
+cp "$T/crlf.yaml" "$T/crlf.orig"
+merge MODE=llama-swap CFG_FILE="$T/crlf.yaml" MODELS='[{"id":"gpt-oss-20b","name":"g","cmd":"srv g"},{"id":"a","name":"a","cmd":"srv a"}]' 2>"$T/crlf.err"
+check "llama-swap: BOM and CRLF kept, own lines byte-for-byte" "efbbbf|$(wc -l <"$T/crlf.yaml")|same" \
+  "$(head -c3 "$T/crlf.yaml" | od -An -tx1 | tr -d ' ')|$(grep -c $'\r$' "$T/crlf.yaml")|$(cmp -s <(sed -n '3,8p' "$T/crlf.orig") <(sed -n '5,10p' "$T/crlf.yaml") && echo same)"
+check "llama-swap: keys with a colon are not taken for gpt-oss-20b" "1|1|1" \
+  "$(grep -c '^  "gpt-oss-20b:high":' "$T/crlf.yaml")|$(grep -c '^  gpt-oss-20b:low:' "$T/crlf.yaml")|$(grep -c '^  "gpt-oss-20b":' "$T/crlf.yaml")"
+check "llama-swap: own entry with a catalog id kept, not doubled, warned" "1|1|1" \
+  "$(grep -c '"a":' "$T/crlf.yaml")|$(grep -c 'my own a' "$T/crlf.yaml")|$(grep -c 'kept your own llama-swap entry "a"' "$T/crlf.err")"
+if command -v llama-swap >/dev/null; then
+  if llama-swap -config "$T/new.yaml" -validate >/dev/null 2>&1 && llama-swap -config "$T/swap.yaml" -validate >/dev/null 2>&1; then pass "llama-swap -validate accepts the files"
+  else fail "llama-swap -validate accepts the files"; fi
+fi
+
+oc_merge() { local m="" id; for id in "$@"; do m="$m,{\"id\":\"$id\",\"name\":\"$id (x)\",\"ctx\":65536}"; done
+  merge MODE=opencode CFG_FILE="$T/opencode.json" MODELS="[${m#,}]" MODEL="$1" BASE_URL=http://127.0.0.1:8090/v1 C7_URL=https://c7; }
+echo '{"share":"disabled","providers":{"mine":{"package":"@opencode/ai/providers/openai-compatible","models":{"m1":{}}}},"compaction":{"auto":true}}' >"$T/opencode.json"
+oc_merge a b; oc_merge c
+oc_get() { node -e 'const c=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); console.log(eval(process.argv[2]))' "$T/opencode.json" "$1"; }
+check "opencode: local models a, b and c, default is the last strong pick" "a,b,c local/c local/c" \
+  "$(oc_get 'Object.keys(c.provider.local.models)+" "+c.model+" "+c.small_model')"
+check "opencode: own keys and V2 providers kept, single-slot settings added" \
+  'disabled {"mine":{"package":"@opencode/ai/providers/openai-compatible","models":{"m1":{}}}} {"background":false,"auto":true} true' \
+  "$(oc_get 'c.share+" "+JSON.stringify(c.providers)+" "+JSON.stringify(c.compaction)+" "+c.agent.title.disable')"
+check "opencode: llama-swap URL, context and V1 permissions" "http://127.0.0.1:8090/v1 65536 8192 allow deny" \
+  "$(oc_get 'c.provider.local.options.baseURL+" "+c.provider.local.models.a.limit.context+" "+c.provider.local.models.a.limit.output+" "+c.permission["*"]+" "+c.permission.execute')"
+echo '{"provider":{"ollama":{"name":"Ollama (local)","models":{"local-coder":{}}},"mine":{"models":{"x":{}}}}}' >"$T/opencode.json"; oc_merge a
+check "F7 opencode: the old Ollama provider (only local-coder) is removed, other providers stay" "mine,local" "$(oc_get 'Object.keys(c.provider).join()')"
+echo '{"provider":{"ollama":{"models":{"local-coder":{},"qwen":{}}}}}' >"$T/opencode.json"; oc_merge a
+check "F7 opencode: an Ollama provider with other models stays" "ollama,local" "$(oc_get 'Object.keys(c.provider).join()')"
+printf '{ broken' >"$T/opencode.json"; oc_merge a 2>"$T/inv.err"; oc_merge b 2>>"$T/inv.err"
+merge MODE=oc-plugin CFG_FILE="$T/opencode.json" PLUGIN=$P
+check "F9 unparseable config: the original survives several merges as .invalid, WARN names it" "{ broken|1|local/b" \
+  "$(cat "$T/opencode.json.invalid")|$(grep -c "old file kept as $T/opencode.json.invalid" "$T/inv.err")|$(oc_get 'c.model')"
 
 echo "Questions and choice memory (setup.sh)"
 cut_out setup.sh '^if \[ -z "\$STYLE" \]' 'GSD runs parallel subagents' >"$T/q.sh"; echo true >>"$T/q.sh"
@@ -59,48 +131,185 @@ check "both from last run is the default" "caveman both bmad-init gsd-init" "$(q
 
 echo "Style plugin removal (setup.sh)"
 cut_out setup.sh '^style_on\(\)' '^echo "\$STYLE_WANT" >"\$STYLE_STATE"' >"$T/r.sh"
-r_sh() {  # r_sh "old state" STYLE USE_CLAUDE USE_OC -> calls made, then the new state
+# The fake npx prints the arg, HOME and OPENCODE_CONFIG_DIR it gets, and agent homes set outside (must be gone).
+mkdir -p "$T/npxbin"; printf '#!/bin/sh\necho "npx-caveman $4 ${HOME#%s/} ${OPENCODE_CONFIG_DIR#%s/} ${CLAUDE_CONFIG_DIR:-unset} ${CODEX_HOME:-unset}" >&3\n' "$T" "$T" >"$T/npxbin/npx"; chmod +x "$T/npxbin/npx"
+r_sh() {  # r_sh "old state" STYLE -> calls made, then the new state
   echo "$1" >"$T/style.conf"
-  bash -c "set -euo pipefail; CONF_DIR='$T'; STYLE=$2; USE_CLAUDE=$3; USE_OC=$4; OC_CONFIG=x; CFG_JS=x; CAVEMAN_REF=v
-    info(){ :; }; warn(){ echo \"warn \$*\"; }; have(){ return 0; }
-    claude(){ echo \"claude \$*\" >&3; }; npx(){ echo \"npx-caveman \${*: -2:1}\" >&3; }; node(){ echo \"node \$MODE \${REMOVE:-} \$PLUGIN\" >&3; }
+  PATH="$T/npxbin:$PATH" CLAUDE_CONFIG_DIR=/real CODEX_HOME=/real OPENCODE_CONFIG_DIR="${OCD:-}" bash -c "set -euo pipefail; CONF_DIR='$T'; DATA_DIR='$T'; STYLE=$2; OC_CONFIG='$T/oc/opencode.json'; CFG_JS=x; CAVEMAN_REF=v
+    info(){ :; }; warn(){ echo \"warn \$*\"; }; have(){ return 0; }; node(){ echo \"node \$MODE \${REMOVE:-} \$PLUGIN\" >&3; }
     . '$T/r.sh'" 3>&1 | tr '\n' ';'
   tr -s ' ' <"$T/style.conf" | sed 's/^ //'
 }
-check "switch to ponytail removes only caveman" \
-  "claude plugin uninstall caveman@caveman;npx-caveman --uninstall;claude:ponytail oc:ponytail" \
-  "$(r_sh 'claude:caveman oc:caveman claude:ponytail oc:ponytail' ponytail 1 1)"
-check "style none, Claude only removes everything ours" \
-  "claude plugin uninstall ponytail@ponytail;node oc-plugin 1 @dietrichgebert/ponytail;" \
-  "$(r_sh 'claude:ponytail oc:ponytail' none 1 0)"
-check "nothing recorded, nothing removed" "claude:caveman" "$(r_sh '' caveman 1 0)"
+check "F8 switch to ponytail: caveman uninstall sees an empty HOME and only our OpenCode dir, no other agent home" \
+  "npx-caveman --uninstall no-claude oc unset unset;oc:ponytail" "$(r_sh 'claude:caveman oc:caveman claude:ponytail oc:ponytail' ponytail)"
+check "style none removes everything ours" \
+  "node oc-plugin 1 @dietrichgebert/ponytail;npx-caveman --uninstall no-claude oc unset unset;" "$(r_sh 'oc:ponytail oc:caveman' none)"
+check "nothing recorded, nothing removed" "oc:caveman" "$(r_sh '' caveman)"
+check "F8 a user-set OPENCODE_CONFIG_DIR (where caveman installed itself) is where the uninstall looks" "npx-caveman --uninstall no-claude mine unset unset;" "$(OCD="$T/mine" r_sh 'oc:caveman' none)"
 
-echo "Previous model cleanup (setup.sh)"
-cut_out setup.sh '^# A model picked on an earlier run' '^fi$' >"$T/d.sh"
-d_sh() {  # d_sh LAST_MODEL MODEL_TAG ANSWER -> ollama calls made
-  bash -c "set -euo pipefail; LAST_MODEL='$1'; MODEL_TAG='$2'; ok(){ :; }; warn(){ :; }
-    ask(){ printf -v \"\$1\" '%s' '$3'; }; ollama(){ [ \"\$1\" = rm ] && echo \"rm \$2\" >&3; return 0; }
-    $(sed -n '/^ask_yn()/,/^}/p' setup.sh); . '$T/d.sh'" 3>&1 | tr '\n' ';'
-}
-check "switch + yes deletes the old model" "rm qwen3-coder:30b;" "$(d_sh qwen3-coder:30b qwen4x y)"
-check "switch + Enter keeps the old model" "" "$(d_sh qwen3-coder:30b qwen4x '')"
-check "same model is never offered" "" "$(d_sh qwen4x qwen4x y)"
-
-echo "Model memory (setup.sh --dry-run)"
+echo "Model picks (setup.sh --dry-run)"
 mkdir -p "$T/home/.config/ai-coding-setup"
-dry() { HOME="$T/home" XDG_CONFIG_HOME="$T/home/.config" XDG_DATA_HOME="$T/home/.local/share" \
-  bash setup.sh --dry-run --yes --simulate 32,0,200 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | grep -o 'Model: [^ ]*' | head -1; }
-check "no memory: the recommendation" "Model: qwen3-coder:30b" "$(dry)"
-q4() { HOME="$T/home" XDG_CONFIG_HOME="$T/home/.config" XDG_DATA_HOME="$T/home/.local/share" \
-  bash setup.sh --dry-run --yes --simulate 31,8,600 --model hf.co/bartowski/Qwen4-35B-A3B-GGUF:IQ3_XXS 2>&1 | sed 's/\x1b\[[0-9;]*m//g'; }
-check "Qwen4 3-bit fits 8 GB GPU + 31 GB RAM with 64k context" "context 65536 tokens, thinking: off" "$(q4 | grep -o 'context [0-9]* tokens, thinking: [a-z]*' | head -1)"
-rec8() { HOME="$T/fresh" XDG_CONFIG_HOME="$T/fresh/.config" XDG_DATA_HOME="$T/fresh/.local/share" \
-  bash setup.sh --dry-run --yes --simulate 31,8,600 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | grep -o 'Model: [^ ]*' | head -1; }
-check "8 GB GPU + 31 GB RAM: Qwen4 3-bit recommended" "Model: hf.co/bartowski/Qwen4-35B-A3B-GGUF:IQ3_XXS" "$(rec8)"
-printf 'LAST_MODEL=%q\n' "granite4:tiny-h" >"$T/home/.config/ai-coding-setup/choices.conf"
-check "catalog model from last run is kept" "Model: granite4:tiny-h" "$(dry)"
-printf 'LAST_MODEL=%q\n' "my/custom:tag" >"$T/home/.config/ai-coding-setup/choices.conf"
-check "any Ollama tag from last run is kept" "Model: my/custom:tag" "$(dry)"
+dry() { HOME="$T/home" XDG_CONFIG_HOME="$T/home/.config" XDG_DATA_HOME="$T/home/.local/share" bash setup.sh "$@" 2>&1 | nocolor; }
+picks() { dry --dry-run --yes "$@" | grep -o 'Models: .*' | head -1; }
+check "REQ-01 8 GB NVIDIA + 31 GB RAM: Strata Qwen4 Compact + Qwen3.5 9B on the GPU" "Models: qwen4-35b-a3b-compact qwen3.5-9b-q4" "$(picks --simulate 31,8,600)"
+check "REQ-01 the 9B runs fully on the GPU" "qwen3.5-9b-q4 llama.cpp GPU" "$(dry --dry-run --simulate 31,8,600 | grep -oE 'qwen3.5-9b-q4 +llama.cpp +GPU' | tr -s ' ')"
+out=$(dry --dry-run --simulate 16,0,200)
+check "REQ-02 no GPU, 16 GB: CPU rows only" "Models: qwen3.5-9b-cpu granite-4.0-h-tiny|0" \
+  "$(grep -o 'Models: .*' <<<"$out")|$(grep -cE '^ +[0-9]+\) .* (GPU|GPU\+RAM) ' <<<"$out")"
+out=$(dry --dry-run --simulate 4,0,50)
+check "REQ-03 4 GB: the two smallest, with a warning" "Models: qwen3.5-2b qwen3.5-0.8b|1" "$(grep -o 'Models: .*' <<<"$out")|$(grep -c 'agent work is limited' <<<"$out")"
+out=$(dry --yes --simulate 2,0,10); code=$?
+check "REQ-04 nothing fits: smallest row shown, setup stops" "1|qwen3.5-0.8b does not fit|1" \
+  "$code|$(grep -oE 'qwen3.5-0.8b +does not fit' <<<"$out" | tr -s ' ')|$(grep -c 'No model fits' <<<"$out")"
+check "REQ-05 --model a,b keeps both" "Models: qwen3.5-9b-q4 granite-4.0-h-tiny" "$(picks --simulate 31,8,600 --model qwen3.5-9b-q4,granite-4.0-h-tiny)"
+out=$(dry --dry-run --model nope --simulate 31,8,600); code=$?
+check "REQ-05 unknown id: exit 2 with the valid ids" "2|1|1" "$code|$(grep -c 'Unknown model id: nope' <<<"$out")|$(grep -cx '  qwen3.5-0.8b' <<<"$out")"
+out=$(dry --dry-run --simulate 31,8,20)
+check "REQ-08 low disk: shown as disk, skipped" "1|Models: qwen3-coder-30b-iq3 qwen3.5-9b-q4" \
+  "$(grep -cE 'qwen4-35b-a3b-compact .*disk \(needs 37.5 GB' <<<"$out")|$(grep -o 'Models: .*' <<<"$out")"
+out=$(dry --dry-run --simulate 32,8,600 --mode cpu)
+check "REQ-09 --mode cpu on a GPU machine: CPU rows only" "Models: qwen3-coder-30b-cpu granite-4.0-h-tiny|0" \
+  "$(grep -o 'Models: .*' <<<"$out")|$(grep -cE '^ +[0-9]+\) .* (GPU|GPU\+RAM) ' <<<"$out")"
+dry --dry-run --mode gpux >/dev/null; check "REQ-09 bad --mode: exit 2" "2" "$?"
+pair=$(picks --simulate 30,8,15)
+check "recommended pair is two different models" "Models: qwen3.5-9b-q4 qwen3.5-9b-iq3" "$pair"
+check "24 GB GPU + 16 GB RAM: gpu-band model, not the hybrid 30B" "qwen3.8-27b-q4" "$(picks --simulate 16,24,600 | cut -d' ' -f2)"
+check "8 GB GPU + 16 GB RAM: hybrid 30B IQ3" "qwen3-coder-30b-iq3" "$(picks --simulate 16,8,600 | cut -d' ' -f2)"
+check "12 GB GPU + 16 GB RAM: gpu-band Qwen3.5 9B Q6" "qwen3.5-9b-q6" "$(picks --simulate 16,12,600 | cut -d' ' -f2)"
+printf 'LAST_MODELS=%q\n' "qwen3.5-2b qwen3.5-0.8b" >"$T/home/.config/ai-coding-setup/choices.conf"
+check "models from the last run are the defaults" "Models: qwen3.5-2b qwen3.5-0.8b" "$(picks --simulate 31,8,600)"
+printf 'LAST_MODELS=%q\n' "qwen3.5-9b-q4 qwen3.5-2b" >"$T/home/.config/ai-coding-setup/choices.conf"
+check "--mode cpu keeps only the last models listed for cpu" "Models: qwen3.5-2b" "$(picks --simulate 31,8,600 --mode cpu)"
+printf 'LAST_MODELS=%q\n' "qwen3.5-9b-q4" >"$T/home/.config/ai-coding-setup/choices.conf"
+check "a model from the last run needs no free disk" "Models: qwen3.5-9b-q4" "$(picks --simulate 31,8,2)"
+rm "$T/home/.config/ai-coding-setup/choices.conf"
+
+echo "Strata fallback (setup.sh, REQ-06)"
+cut_out setup.sh '^row\(\) ' '^}$' >"$T/c.sh"
+printf '#!/bin/sh\ncase "$*" in *--plan*) echo "Strata: this card is too small for $5"; exit 1 ;; esac\n' >"$T/strata-no"
+printf '#!/bin/sh\nexit 0\n' >"$T/strata-yes"; chmod +x "$T/strata-no" "$T/strata-yes"
+c_sh() {  # c_sh STRATA picks... -> picks after the fallback, then what was printed
+  bash -c "set -euo pipefail; $(sed -n '/^fge()/p; /^fcalc()/p' setup.sh)
+    info(){ echo \"\$*\"; }; ok(){ echo \"ok \$*\"; }; warn(){ echo \"warn \$*\"; }
+    ROWS=(); while IFS= read -r l; do ROWS+=(\"\$l\"); done < <(tail -n +2 models.tsv)
+    VRAM_GB=8; RAM_GB=31; DISK_GB=600; GPU_KIND=nvidia; HW_MODE=''; STRATA='$1'; shift; PICKS=(\"\$@\")
+    . '$T/c.sh'; strata_fallback >'$T/c.out'; echo \${REFUSED:-} >'$T/c.ref'; echo \"\${PICKS[*]}\"" _ "$@"
+}
+check "REQ-06 Strata refuses: next fitting strong row (llama.cpp Qwen4 IQ3_XXS)" "qwen4-35b-a3b-iq3 qwen3.5-9b-q4" "$(c_sh "$T/strata-no" qwen4-35b-a3b-compact qwen3.5-9b-q4)"
+check "REQ-06 Strata's reason is printed" "1" "$(grep -c 'too small for compact' "$T/c.out")"
+check "REQ-06 the refused id is recorded (never the default model)" "qwen4-35b-a3b-compact" "$(cat "$T/c.ref")"
+check "Strata accepts: picks unchanged" "qwen4-35b-a3b-compact qwen3.5-9b-q4" "$(c_sh "$T/strata-yes" qwen4-35b-a3b-compact qwen3.5-9b-q4)"
+check "Strata missing: not run, same notice as setup.ps1, next strong row" "qwen4-35b-a3b-iq3 qwen3.5-9b-q4|1|0" \
+  "$(c_sh false qwen4-35b-a3b-compact qwen3.5-9b-q4)|$(grep -c 'Strata is missing: qwen4-35b-a3b-compact cannot run\.' "$T/c.out")|$(grep -c 'refuses' "$T/c.out")"
+cut_out setup.sh '^step "Downloading models' '>"\$CHOICES"$' >"$T/dl.sh"
+mkdir -p "$T/dl"; printf '#!/bin/sh\nexit 1\n' >"$T/strata-fail"; printf '#!/bin/sh\nexit 0\n' >"$T/dl/llama"
+printf '#!/bin/sh\necho "$*" >>"%s/dl/launches"\n' "$T" >"$T/strata-log"; printf '#!/bin/sh\ncase "$*" in *--stop*) exit 1 ;; esac\n' >"$T/strata-stopfail"
+chmod +x "$T/strata-fail" "$T/dl/llama" "$T/strata-log" "$T/strata-stopfail"
+dl_sh() {  # dl_sh STRATA picks... -> what the download loop prints; it reads and writes $T/dl/choices.conf like a real run
+  bash -c "set -euo pipefail; step(){ :; }; info(){ :; }; ok(){ echo \"ok \$*\"; }; warn(){ echo \"warn \$*\"; }; die(){ echo die; exit 1; }
+    ROWS=(); while IFS= read -r l; do ROWS+=(\"\$l\"); done < <(tail -n +2 models.tsv); . '$T/c.sh'
+    LAST_MODELS=''; LAST_PENDING=''; [ -f '$T/dl/choices.conf' ] && . '$T/dl/choices.conf'
+    STRATA='$1'; LC_DIR='$T/dl'; CHOICES='$T/dl/choices.conf'; STYLE=caveman; WORKFLOW=bmad; FAILED=''; shift; PICKS=(\"\$@\"); . '$T/dl.sh'" _ "$@"
+}
+choices() { grep -E '^LAST_(MODELS|PENDING)=' "$T/dl/choices.conf" | tr '\n' '|' | sed 's/|$//'; }
+out=$(dl_sh "$T/strata-fail" qwen4-35b-a3b-compact qwen3.5-9b-q4)
+check "F2 a failed Strata pre-launch is saved as pending, not as downloaded" "1|ok qwen3.5-9b-q4 ready|LAST_MODELS=qwen3.5-9b-q4|LAST_PENDING=qwen4-35b-a3b-compact" \
+  "$(grep -c 'Strata could not start qwen4-35b-a3b-compact' <<<"$out")|$(grep '^ok' <<<"$out")|$(choices)"
+cp "$T/dl/choices.conf" "$T/home/.config/ai-coding-setup/choices.conf"; out=$(dry --dry-run --yes --simulate 31,8,600); rm "$T/home/.config/ai-coding-setup/choices.conf"
+dl_sh "$T/strata-log" qwen3.5-9b-q4 qwen4-35b-a3b-compact >/dev/null
+check "F2 the next run without --model still picks it (still to download), launches it, then saves it" \
+  "Models: qwen3.5-9b-q4 qwen4-35b-a3b-compact|1|0|1|LAST_MODELS=qwen3.5-9b-q4\\ qwen4-35b-a3b-compact|LAST_PENDING=''" \
+  "$(grep -o 'Models: .*' <<<"$out")|$(grep -c 'still to download: qwen4-35b-a3b-compact' <<<"$out")|$(grep -c 'nothing new to download' <<<"$out")|$(grep -c '^launch --family qwen4-35b-a3b --model compact ' "$T/dl/launches")|$(choices)"
+rm "$T/dl/choices.conf"; out=$(dl_sh "$T/strata-stopfail" qwen4-35b-a3b-compact)
+check "F2 a failing 'launch --stop' alone is not a failed pre-launch: the id is saved" "0|LAST_MODELS=qwen4-35b-a3b-compact|LAST_PENDING=''" "$(grep -c '^warn' <<<"$out")|$(choices)"
+
+echo "llama.cpp install (setup.sh, stubbed download)"
+cut_out setup.sh '^LLAMA_SERVER="\$LC_DIR/llama-server"' '^fi$' >"$T/lc.sh"
+mkdir -p "$T/lcsrc/llama-b1-bin-ubuntu-x64"; printf '#!/bin/sh\n' >"$T/lcsrc/llama-b1-bin-ubuntu-x64/llama-server"; chmod +x "$T/lcsrc/llama-b1-bin-ubuntu-x64/llama-server"
+tar czf "$T/lc.tgz" -C "$T/lcsrc" llama-b1-bin-ubuntu-x64
+lc_sh() {  # lc_sh GPU_KIND [fail] -> each curl call is logged to lc.log
+  bash -c "set -euo pipefail; info(){ :; }; die(){ echo die; exit 1; }; gh_assets(){ echo https://x/llama-b1-bin-ubuntu-x64.tar.gz; }
+    curl(){ echo curl >>'$T/lc.log'; [ -z '${2:-}' ] && cat '$T/lc.tgz'; }
+    GPU_KIND=$1; ARCH=x64; LC_DIR='$T/lc'; . '$T/lc.sh'" 2>/dev/null
+}
+lc_sh cpu; lc_sh cpu
+check "llama.cpp: installed once, the marker names the build" "1|ubuntu-x64|yes" \
+  "$(wc -l <"$T/lc.log")|$(cat "$T/lc/variant.txt")|$([ -f "$T/lc/llama-server" ] && echo yes)"
+touch "$T/lc/old"; : >"$T/lc.log"; lc_sh amd
+check "llama.cpp: another GPU kind installs again into a clean folder" "1|ubuntu-vulkan-x64|no" \
+  "$(wc -l <"$T/lc.log")|$(cat "$T/lc/variant.txt")|$([ -e "$T/lc/old" ] && echo yes || echo no)"
+out=$(lc_sh cpu fail)
+check "llama.cpp: a failed download keeps the old build, the next run retries" "die|ubuntu-vulkan-x64|yes|ubuntu-x64" \
+  "$out|$(cat "$T/lc/variant.txt")|$([ -f "$T/lc/llama-server" ] && echo yes)|$(lc_sh cpu; cat "$T/lc/variant.txt")"
+rm "$T/lc/llama-server"; : >"$T/lc.log"; lc_sh cpu
+check "llama.cpp: a missing llama-server is installed again" "1|yes" "$(wc -l <"$T/lc.log")|$([ -f "$T/lc/llama-server" ] && echo yes)"
+
+echo "Real OpenCode lookup, PATH lines, Strata pin (setup.sh)"
+mkdir -p "$T/f1/bin" "$T/f1/real"; ln -s "$T/f1" "$T/f1link"
+printf '#!/bin/sh\n' >"$T/f1/bin/opencode"; cp "$T/f1/bin/opencode" "$T/f1/real/opencode"; chmod +x "$T/f1/bin/opencode" "$T/f1/real/opencode"
+check "F1 the wrapper is never the real OpenCode (PATH entry with a trailing slash, wrapper path through a symlink)" "$T/f1/real/opencode" \
+  "$(PATH="$T/f1/bin/:$T/f1/real:$PATH" bash -c "$(sed -n '/^oc_real()/p' setup.sh); DATA_DIR='$T/f1/none'; BIN_DIR='$T/f1link/bin'; WRAP_MARK='# ai-coding-setup wrapper'; oc_real")"
+rm "$T/f1/bin/opencode"; ln -s "$T/f1/real/opencode" "$T/f1/bin/opencode"
+check "F1 opencode in ~/.local/bin is a link to a real one elsewhere on PATH: that real one is used" "$T/f1/real/opencode" \
+  "$(PATH="$T/f1/bin:$T/f1/real:$PATH" bash -c "$(sed -n '/^oc_real()/p' setup.sh); DATA_DIR='$T/f1/none'; BIN_DIR='$T/f1/bin'; WRAP_MARK='# ai-coding-setup wrapper'; oc_real")"
+rm "$T/f1/bin/opencode"; printf '#!/bin/sh\n# ai-coding-setup wrapper\n' >"$T/f1/bin/opencode"; chmod +x "$T/f1/bin/opencode"; mkdir -p "$T/f1/other"; ln -s "$T/f1/bin/opencode" "$T/f1/other/opencode"
+check "F1 a link to the wrapper from another PATH folder (ahead of the real one) is never the real OpenCode" "$T/f1/real/opencode" \
+  "$(PATH="$T/f1/other:$T/f1/bin:$T/f1/real:$PATH" bash -c "$(sed -n '/^oc_real()/p' setup.sh); DATA_DIR='$T/f1/none'; BIN_DIR='$T/f1/bin'; WRAP_MARK='# ai-coding-setup wrapper'; oc_real")"
+cut_out setup.sh '^for rc in ' '^done$' >"$T/rc.sh"
+mkdir -p "$T/rc/dots"; ln -s "$T/rc/dots/bashrc" "$T/rc/.bashrc"
+printf 'alias a=b\nexport PATH="$HOME/.local/bin:$PATH"  # ai-coding-setup PATH\nexport NVM_DIR=x\nPATH="$NVM_DIR/bin:$PATH"' >"$T/rc/dots/bashrc"
+HOME="$T/rc" bash "$T/rc.sh"; HOME="$T/rc" bash "$T/rc.sh"
+check "F6 our PATH line moves after later PATH lines, once, the symlinked rc stays a link, no .zshrc made" \
+  "export PATH=\"\$HOME/.local/bin:\$PATH\"  # ai-coding-setup PATH|1|4|link|no" \
+  "$(grep PATH "$T/rc/.bashrc" | tail -1)|$(grep -c 'ai-coding-setup PATH' "$T/rc/.bashrc")|$(wc -l <"$T/rc/.bashrc")|$([ -L "$T/rc/.bashrc" ] && echo link)|$([ -e "$T/rc/.zshrc" ] && echo yes || echo no)"
+ino=$(stat -c %i "$T/rc/dots/bashrc"); HOME="$T/rc" bash "$T/rc.sh"
+check "F6 an rc that already ends with our line is not rewritten (same inode)" "$ino" "$(stat -c %i "$T/rc/dots/bashrc")"
+check "F10 Strata's installer and its download feed come from the pinned tag v0.2.36, never latest" "v0.2.36|v0.2.36|1|1|0|1|1" \
+  "$(sed -n 's/^STRATA_REF="\([^"]*\)".*/\1/p' setup.sh)|$(sed -n "s/^\$StrataRef *= '\([^']*\)'.*/\1/p" setup.ps1)|$(grep -cF 'Strata/releases/download/$STRATA_REF/install.sh' setup.sh)|$(grep -cF '"irm $env:STRATA_FEED/install.ps1 | iex") | Out-Null; Remove-Item Env:STRATA_FEED' setup.ps1)|$(cat setup.sh setup.ps1 | grep -c 'Strata/releases/latest')|$(grep -cF 'STRATA_FEED="https://github.com/Niko1221/Strata/releases/download/$STRATA_REF" sh' setup.sh)|$(grep -cF '$env:STRATA_FEED = "https://github.com/Niko1221/Strata/releases/download/$StrataRef"' setup.ps1)"
+
+echo "opencode wrapper (REQ-07 and the auto-stop)"
+cut_out setup.sh '^WRAP_NOTICE=""' '^fi$' >"$T/w.sh"
+w_sh() {  # writes $W_BIN/opencode the way setup.sh does; prints info lines and the notice, if any
+  bash -c "set -euo pipefail; ok(){ :; }; warn(){ :; }; info(){ echo \"info \$*\"; }; BIN_DIR=\$W_BIN; OC_WRAPPER=\$W_BIN/opencode; WRAP_MARK='# ai-coding-setup wrapper'
+    SRC_DIR=.; OC_REAL=\$W_REAL; LS_CONFIG=\$W_CFG; SWAP_URL=x; . '$T/w.sh'; echo \"\$WRAP_NOTICE\""
+}
+export W_BIN="$T/bin" W_REAL="$T/real-opencode" W_CFG="$T/swap.yaml"
+mkdir -p "$T/bin"; printf '#!/bin/sh\necho mine\n' >"$T/bin/opencode"; cp "$T/bin/opencode" "$T/own"
+notice=$(w_sh)
+check "REQ-07 own opencode is not overwritten, a notice says how to enable the wrapper" "same|1" \
+  "$(cmp -s "$T/own" "$T/bin/opencode" && echo same)|$(grep -c 'move it away and rerun' <<<"$notice")"
+rm "$T/bin/opencode"; ln -s "$T/own" "$T/bin/opencode"; notice=$(w_sh)
+check "F3 a symlink elsewhere is kept, with the notice" "link|1" "$([ -L "$T/bin/opencode" ] && echo link)|$(grep -c 'move it away and rerun' <<<"$notice")"
+NM="$T/nm/node_modules/@opencode/cli/bin"; mkdir -p "$NM"; printf '#!/bin/sh\necho npm\n' >"$NM/opencode"; cp "$NM/opencode" "$T/npm.orig"
+rm "$T/bin/opencode"; ln -s "$NM/opencode" "$T/bin/opencode"; out=$(w_sh)
+check "F3 an old npm link is replaced by the wrapper (info line), the npm file is untouched" "file|1|1|same" \
+  "$([ -f "$T/bin/opencode" ] && [ ! -L "$T/bin/opencode" ] && echo file)|$(grep -c '^# ai-coding-setup wrapper$' "$T/bin/opencode")|$(grep -c '^info Replacing the npm link' <<<"$out")|$(cmp -s "$T/npm.orig" "$NM/opencode" && echo same)"
+cp "$T/bin/opencode" "$T/wrapcopy"; rm "$T/bin/opencode"; ln -s "$T/wrapcopy" "$T/bin/opencode"; w_sh >/dev/null
+check "F3 a symlink to a marked wrapper stays a link, the write goes through it" "link|0" "$([ -L "$T/bin/opencode" ] && echo link)|$(grep -c '@[A-Z_]*@' "$T/wrapcopy")"
+rm "$T/bin/opencode"; w_sh >/dev/null; w_sh >/dev/null
+check "wrapper written with marker and paths, a rerun rewrites it" "1|0|$T/real-opencode" \
+  "$(grep -c '^# ai-coding-setup wrapper$' "$T/bin/opencode")|$(grep -c '@[A-Z_]*@' "$T/bin/opencode")|$(grep -o "^'[^']*'" "$T/bin/opencode" | tr -d "'")"
+# Fakes for everything the wrapper calls except flock: it must start llama-swap, run OpenCode, then unload and stop.
+# The fake llama-swap answers /health until 0.3 s after pkill.
+mkdir -p "$T/fake"; L="$T/calls"
+printf '#!/bin/sh\ncase "$*" in *health*) [ -e "%s/started" ] ;; *unload*) echo unload >>"%s" ;; esac\n' "$T" "$L" >"$T/fake/curl"
+printf '#!/bin/sh\necho "start $1 $2 $3 $4 $5" >>"%s"; touch "%s/started"\n' "$L" "$T" >"$T/fake/setsid"
+printf '#!/bin/sh\necho "pkill $*" >>"%s"; (sleep 0.3; rm -f "%s/started") >/dev/null 2>&1 9>&- &\n' "$L" "$T" >"$T/fake/pkill"
+printf '#!/bin/sh\necho "opencode $*" >>"%s"\n' "$L" >"$T/real-opencode"
+chmod +x "$T/fake/"* "$T/real-opencode"
+PATH="$T/fake:$PATH" XDG_STATE_HOME="$T/state" sh "$T/bin/opencode" run hi
+check "F5 the last session returns only once llama-swap no longer answers" "gone" "$([ -e "$T/started" ] && echo running || echo gone)"
+check "wrapper: starts llama-swap on 8090, runs OpenCode, then unloads and stops llama-swap" \
+  "start $T/bin/llama-swap -config $T/swap.yaml -listen 127.0.0.1:8090;opencode run hi;unload;pkill -x llama-swap;" "$(tr '\n' ';' <"$L")"
+rm -f "$L"; touch "$T/started"; flock -s "$T/state/llama-swap/sessions.lock" sleep 3 & sleep 0.2
+PATH="$T/fake:$PATH" XDG_STATE_HOME="$T/state" sh "$T/bin/opencode" second
+check "wrapper: another session open, nothing is stopped" "opencode second;" "$(tr '\n' ';' <"$L")"
+wait
+D="$T/it's & co"; mkdir -p "$D/bin"; cp "$T/real-opencode" "$D/opencode"
+W_BIN="$D/bin" W_REAL="$D/opencode" W_CFG="$D/swap.yaml" w_sh >/dev/null
+rm -f "$L" "$T/started"; PATH="$T/fake:$PATH" XDG_STATE_HOME="$T/state" sh "$D/bin/opencode" run hi
+check "F4 paths with ' and & reach llama-swap and OpenCode exactly" \
+  "start $D/bin/llama-swap -config $D/swap.yaml -listen 127.0.0.1:8090;opencode run hi;unload;pkill -x llama-swap;" "$(tr '\n' ';' <"$L")"
 
 if [ "$HAVE_PWSH" -eq 1 ]; then
   echo "Questions and style removal (setup.ps1)"
@@ -110,17 +319,20 @@ if [ "$HAVE_PWSH" -eq 1 ]; then
 param($T)
 function Info($t) {} function Warn($t) {} function Die($t) { throw $t } function Ask($q, $d) { $d } function Have($c) { $true }
 function Write-Utf8NoBom($p, $t) { [IO.File]::WriteAllText($p, $t) }
-function Run($Exe, $Arguments, [switch]$Quiet) { $script:calls += "$Exe $($Arguments -join ' ')"; 0 }
+# Run prints how many env vars point at the empty dir (17 agent homes) and the OpenCode dir the uninstaller gets.
+function Run($Exe, $Arguments, [switch]$Quiet) { $script:calls += "$Exe $($Arguments -join ' ') $(@(Get-ChildItem Env: | Where-Object { $_.Value -eq (Join-Path $T 'no-claude') }).Count) $env:OPENCODE_CONFIG_DIR"; 0 }
 function Invoke-MergeConfig($v) { $script:calls += "merge $($v.MODE) $($v.REMOVE) $($v.PLUGIN)"; 0 }
 $Weak = $false
 $Style = ''; $Workflow = ''; $last = [pscustomobject]@{ style = ''; workflow = '' }; . "$T/q.ps1"; "1 $Style $Workflow $($InitCmds -join ' ')"
 $Style = ''; $Workflow = ''; $last = [pscustomobject]@{ style = 'both'; workflow = 'gsd' }; . "$T/q.ps1"; "2 $Style $Workflow"
 $Style = 'PONYTAIL'; $Workflow = 'GSD'; . "$T/q.ps1"; "3 $Style $Workflow"
 try { $Style = 'bad'; . "$T/q.ps1"; '4 no-stop' } catch { '4 stopped' }
-$DataDir = $T; $OcConfig = 'x'; $CavemanRef = 'v'; $UseClaude = $true; $UseOc = $true; $Style = 'ponytail'; $script:calls = @()
+$DataDir = $T; $OcConfig = "$T/oc/opencode.json"; $CavemanRef = 'v'; $Style = 'ponytail'; $script:calls = @(); $home0 = $env:HOME; $env:CODEX_HOME = "/real"; Remove-Item Env:OPENCODE_CONFIG_DIR, Env:XDG_CONFIG_HOME -ErrorAction SilentlyContinue
 Set-Content "$T/style.txt" 'claude:caveman oc:caveman claude:ponytail oc:ponytail'
-. "$T/r.ps1"; "5 $($script:calls -join ';') | $(Get-Content "$T/style.txt" -Raw)"
+. "$T/r.ps1"; "5 $($script:calls -join ';') | $(Get-Content "$T/style.txt" -Raw)"; "7 $($env:HOME -eq $home0) $env:CODEX_HOME $($null -eq $env:OPENCODE_CONFIG_DIR)"
 $Style = ''; $Workflow = ''; $last = [pscustomobject]@{ style = ''; workflow = 'both' }; . "$T/q.ps1"; "6 $Workflow $($InitCmds -join ' ')"
+$Style = 'none'; $env:OPENCODE_CONFIG_DIR = "$T/mine"; $script:calls = @(); Set-Content "$T/style.txt" 'oc:caveman'; . "$T/r.ps1"; "8 $($script:calls -join ';') | $env:OPENCODE_CONFIG_DIR"
+Remove-Item Env:OPENCODE_CONFIG_DIR; $env:XDG_CONFIG_HOME = "$T/xdg"; $script:calls = @(); Set-Content "$T/style.txt" 'oc:caveman'; . "$T/r.ps1"; "9 $($script:calls -join ';') | $env:XDG_CONFIG_HOME"
 PS
   out=$(pwsh -NoProfile -File "$T/t.ps1" "$T")
   check "PS1 defaults" "1 caveman bmad bmad-init" "$(sed -n 1p <<<"$out")"
@@ -128,20 +340,49 @@ PS
   check "PS1 flags are lowercased" "3 ponytail gsd" "$(sed -n 3p <<<"$out")"
   check "PS1 bad -Style stops" "4 stopped" "$(sed -n 4p <<<"$out")"
   check "PS1 both from last run makes both helpers" "6 both bmad-init gsd-init" "$(grep "^6 " <<<"$out")"
-  check "PS1 switch to ponytail removes only caveman" \
-    "5 claude plugin uninstall caveman@caveman;npx.cmd -y github:JuliusBrussee/caveman#v -- --uninstall --non-interactive | claude:ponytail oc:ponytail" \
-    "$(sed -n 5p <<<"$out")"
+  check "PS1 F8 switch to ponytail: caveman uninstall sees empty agent homes and only our OpenCode dir" \
+    "5 npx.cmd -y github:JuliusBrussee/caveman#v -- --uninstall --non-interactive 17 $T/oc | oc:ponytail" "$(sed -n 5p <<<"$out")"
+  check "PS1 F8 the uninstall looks where caveman installed itself: OPENCODE_CONFIG_DIR, else XDG_CONFIG_HOME (both restored)" \
+    "8 npx.cmd -y github:JuliusBrussee/caveman#v -- --uninstall --non-interactive 17 $T/mine | $T/mine|9 npx.cmd -y github:JuliusBrussee/caveman#v -- --uninstall --non-interactive 17 $T/xdg/opencode | $T/xdg" \
+    "$(grep '^8 ' <<<"$out")|$(grep '^9 ' <<<"$out")"
+  check "PS1 F8 the environment is restored after the uninstall" "7 True /real True" "$(grep '^7 ' <<<"$out")"
+  check "PS1 F1 the wrapper is never the real OpenCode (trailing separators on PATH and BinDir)" "$T/f1/real/opencode" \
+    "$(pwsh -NoProfile -Command "\$env:PATH = '$T/f1/bin/:$T/f1/real'; \$BinDir = '$T/f1/bin/'; $(sed -n '/^function Get-OcReal/p' setup.ps1); Get-OcReal")"
 
-  echo "Model memory (setup.ps1 -DryRun, Windows env faked)"
+  echo "Windows wrapper gate (opencode-wrapper.ps1, F5)"
+  # Another wrapper holds the gate for 2 s (in its unload and stop): this one must not probe /health before it is released.
+  sed "s|@OPENCODE@|/bin/true|; s|@LLAMA_SWAP@|x|; s|@CONFIG@|x|" opencode-wrapper.ps1 >"$T/wrap.ps1"
+  cat >"$T/gate.ps1" <<'PS'
+param($T)
+function Invoke-WebRequest { "probe $([DateTime]::UtcNow.Ticks)" | Add-Content "$T/gate.log"; throw 'down' }
+function Start-Process {} function Get-CimInstance { @() } function Stop-Process {} function Wait-Process {} function Start-Sleep {}
+. "$T/wrap.ps1"
+PS
+  pwsh -NoProfile -Command "\$m = New-Object Threading.Mutex(\$false, 'ai-coding-setup-llama-swap'); [void]\$m.WaitOne(); New-Item '$T/held' | Out-Null
+    [Threading.Thread]::Sleep(2000); \"released \$([DateTime]::UtcNow.Ticks)\" | Add-Content '$T/gate.log'; \$m.ReleaseMutex()" &
+  for _ in $(seq 100); do [ -e "$T/held" ] && break; sleep 0.1; done
+  pwsh -NoProfile -File "$T/gate.ps1" "$T"; wait
+  check "PS1 F5 a new session waits for the gate before it checks /health" "after" \
+    "$(awk '$1 == "released" {r = $2} $1 == "probe" && !p {p = $2} END {print (r && p > r) ? "after" : "before"}' "$T/gate.log")"
+
+  echo "Model picks (setup.ps1 -DryRun, Windows env faked)"
   mkdir -p "$T/win"
-  dry_ps() { OS=Windows_NT LOCALAPPDATA="$T/win" USERPROFILE="$T/win" APPDATA="$T/win" \
-    pwsh -NoProfile -File setup.ps1 -DryRun -Yes -Simulate 32,0,200 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | grep -o 'Model: [^ ]*' | head -1; }
-  check "PS1 no memory: the recommendation" "Model: qwen3-coder:30b" "$(dry_ps)"
-  q4_ps=$(OS=Windows_NT LOCALAPPDATA="$T/win" USERPROFILE="$T/win" APPDATA="$T/win" pwsh -NoProfile -File setup.ps1 -DryRun -Yes -Simulate 31,8,600 \
-    -Model hf.co/bartowski/Qwen4-35B-A3B-GGUF:IQ3_XXS 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | grep -o 'context [0-9]* tokens, thinking: [a-z]*' | head -1)
-  check "PS1 Qwen4 3-bit fits 8 GB GPU + 31 GB RAM with 64k context" "context 65536 tokens, thinking: off" "$q4_ps"
-  mkdir -p "$T/win/ai-coding-setup"; echo '{ "model": "granite4:tiny-h" }' >"$T/win/ai-coding-setup/choices.json"
-  check "PS1 model from last run is kept" "Model: granite4:tiny-h" "$(dry_ps)"
+  dry_ps() { OS=Windows_NT LOCALAPPDATA="$T/win" USERPROFILE="$T/win" APPDATA="$T/win" pwsh -NoProfile -File setup.ps1 -DryRun -Yes "$@" 2>&1 | nocolor; }
+  check "PS1 REQ-01" "Models: qwen4-35b-a3b-compact qwen3.5-9b-q4" "$(dry_ps -Simulate 31,8,600 | grep -o 'Models: .*')"
+  check "PS1 REQ-02" "Models: qwen3.5-9b-cpu granite-4.0-h-tiny" "$(dry_ps -Simulate 16,0,200 | grep -o 'Models: .*')"
+  check "PS1 REQ-08" "Models: qwen3-coder-30b-iq3 qwen3.5-9b-q4" "$(dry_ps -Simulate 31,8,20 | grep -o 'Models: .*')"
+  check "PS1 REQ-09" "Models: qwen3-coder-30b-cpu granite-4.0-h-tiny" "$(dry_ps -Simulate 32,8,600 -Mode cpu | grep -o 'Models: .*')"
+  dry_ps -Simulate 31,8,600 -Model nope >/dev/null; check "PS1 REQ-05 unknown id: exit 2" "2" "$?"
+  mkdir -p "$T/win/ai-coding-setup"; echo '{ "models": "qwen3.5-2b" }' >"$T/win/ai-coding-setup/choices.json"
+  check "PS1 models from the last run are the defaults" "Models: qwen3.5-2b" "$(dry_ps -Simulate 31,8,600 | grep -o 'Models: .*')"
+  check "PS1 12 GB GPU + 16 GB RAM" "Models: qwen3.5-9b-q6 qwen3.5-4b-q4" "$(rm "$T/win/ai-coding-setup/choices.json"; dry_ps -Simulate 16,12,600 | grep -o 'Models: .*')"
+  echo '{ "models": "qwen3.5-9b-q4 qwen3.5-2b" }' >"$T/win/ai-coding-setup/choices.json"
+  check "PS1 -Mode cpu keeps only the last models listed for cpu" "Models: qwen3.5-2b" "$(dry_ps -Simulate 31,8,600 -Mode cpu | grep -o 'Models: .*')"
+  echo '{ "models": "qwen3.5-9b-q4", "pending": "qwen4-35b-a3b-compact" }' >"$T/win/ai-coding-setup/choices.json"; out=$(dry_ps -Simulate 31,8,600)
+  check "PS1 F2 a pending Strata model stays a default pick, still to download" "Models: qwen3.5-9b-q4 qwen4-35b-a3b-compact|1" \
+    "$(grep -o 'Models: .*' <<<"$out")|$(grep -c 'still to download: qwen4-35b-a3b-compact' <<<"$out")"
+  echo '{ "models": "qwen3.5-9b-q4" }' >"$T/win/ai-coding-setup/choices.json"
+  check "PS1 a model from the last run needs no free disk" "Models: qwen3.5-9b-q4" "$(dry_ps -Simulate 31,8,2 | grep -o 'Models: .*')"
 fi
 
 echo

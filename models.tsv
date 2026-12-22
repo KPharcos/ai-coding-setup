@@ -1,0 +1,35 @@
+id	mode	role	engine	min_vram	min_ram	size_gb	ctx	hf	args
+qwen4-35b-a3b-ultra	hybrid	strong	strata	30	43	47.3	131072	qwen4-35b-a3b:ultra	-
+qwen3.8-27b-q5	hybrid	fast	llama.cpp	30	43	19.9	131072	unsloth/Qwen3.8-27B-GGUF:UD-Q5_K_M	-ngl 999 -fa on -ctk q8_0 -ctv q8_0
+qwen4-35b-a3b-balanced	hybrid	strong	strata	22	28	44.1	131072	qwen4-35b-a3b:balanced	-
+qwen3.8-27b-q4	hybrid	fast	llama.cpp	22	28	17.7	65536	unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_XL	-ngl 999 -fa on -ctk q8_0 -ctv q8_0
+qwen4-35b-a3b-compact	hybrid	strong	strata	5.5	28	34.5	131072	qwen4-35b-a3b:compact	-
+qwen4-35b-a3b-iq3	hybrid	strong	llama.cpp	5.5	28	27.9	65536	bartowski/Qwen4-35B-A3B-GGUF:IQ3_XXS	-fa on -ctk q8_0 -ctv q8_0 --temp 0.7 --top-p 0.8 --top-k 20 --min-p 0 --presence-penalty 1.5
+qwen3.5-9b-q4	hybrid	fast	llama.cpp	7.5	28	5.7	65536	unsloth/Qwen3.5-9B-GGUF:Q4_K_M	-ngl 999 -fa on -ctk q8_0 -ctv q8_0
+qwen3.5-9b-iq3	hybrid	fast	llama.cpp	5.5	28	4	32768	unsloth/Qwen3.5-9B-GGUF:UD-IQ3_XXS	-ngl 999 -fa on -ctk q8_0 -ctv q8_0
+qwen3.8-27b-q5	gpu	strong	llama.cpp	30	0	19.9	131072	unsloth/Qwen3.8-27B-GGUF:UD-Q5_K_M	-ngl 999 -fa on -ctk q8_0 -ctv q8_0
+qwen3.6-35b-a3b-q4	gpu	fast	llama.cpp	30	0	22.4	65536	unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_XL	-ngl 999 -fa on -ctk q8_0 -ctv q8_0
+qwen3.8-27b-q4	gpu	strong	llama.cpp	22	0	17.7	65536	unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_XL	-ngl 999 -fa on -ctk q8_0 -ctv q8_0
+gpt-oss-20b	gpu	fast	llama.cpp	22	0	12.1	32768	ggml-org/gpt-oss-20b-GGUF:MXFP4	-ngl 999 -fa on -ctk q8_0 -ctv q8_0
+qwen3.8-27b-iq3	gpu	strong	llama.cpp	15	0	10.9	32768	unsloth/Qwen3.8-27B-GGUF:UD-IQ3_XXS	-ngl 999 -fa on -ctk q8_0 -ctv q8_0
+gpt-oss-20b	gpu	fast	llama.cpp	15	0	12.1	32768	ggml-org/gpt-oss-20b-GGUF:MXFP4	-ngl 999 -fa on -ctk q8_0 -ctv q8_0
+qwen3.5-9b-q6	gpu	strong	llama.cpp	11	0	7.5	65536	unsloth/Qwen3.5-9B-GGUF:Q6_K	-ngl 999 -fa on -ctk q8_0 -ctv q8_0
+qwen3.5-4b-q4	gpu	fast	llama.cpp	11	0	2.7	32768	unsloth/Qwen3.5-4B-GGUF:Q4_K_M	-ngl 999 -fa on -ctk q8_0 -ctv q8_0
+qwen3-coder-30b-iq3	hybrid	strong	llama.cpp	3.5	14	12.9	32768	unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF:UD-IQ3_XXS	-fa on -ctk q8_0 -ctv q8_0
+qwen3.5-4b-iq4	hybrid	fast	llama.cpp	3.5	14	2.5	32768	unsloth/Qwen3.5-4B-GGUF:IQ4_XS	-ngl 999 -fa on -ctk q8_0 -ctv q8_0
+qwen3.5-9b-q4	gpu	strong	llama.cpp	7.5	0	5.7	65536	unsloth/Qwen3.5-9B-GGUF:Q4_K_M	-ngl 999 -fa on -ctk q8_0 -ctv q8_0
+qwen3.5-4b-q4	gpu	fast	llama.cpp	7.5	0	2.7	32768	unsloth/Qwen3.5-4B-GGUF:Q4_K_M	-ngl 999 -fa on -ctk q8_0 -ctv q8_0
+qwen3.5-9b-iq3	gpu	strong	llama.cpp	5.5	0	4	32768	unsloth/Qwen3.5-9B-GGUF:UD-IQ3_XXS	-ngl 999 -fa on -ctk q8_0 -ctv q8_0
+qwen3.5-4b-q4	gpu	fast	llama.cpp	5.5	0	2.7	32768	unsloth/Qwen3.5-4B-GGUF:Q4_K_M	-ngl 999 -fa on -ctk q8_0 -ctv q8_0
+qwen3.5-4b-iq4	gpu	strong	llama.cpp	3.5	0	2.5	32768	unsloth/Qwen3.5-4B-GGUF:IQ4_XS	-ngl 999 -fa on -ctk q8_0 -ctv q8_0
+qwen3.5-2b-q4	gpu	fast	llama.cpp	3.5	0	1.3	32768	unsloth/Qwen3.5-2B-GGUF:Q4_K_M	-ngl 999 -fa on -ctk q8_0 -ctv q8_0
+qwen3-coder-next	cpu	strong	llama.cpp	0	56	38.4	65536	unsloth/Qwen3-Coder-Next-GGUF:UD-IQ4_XS	-ngl 0
+qwen3-coder-30b-cpu	cpu	fast	llama.cpp	0	56	17.7	65536	unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF:UD-Q4_K_XL	-ngl 0
+qwen3-coder-30b-cpu	cpu	strong	llama.cpp	0	28	17.7	65536	unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF:UD-Q4_K_XL	-ngl 0
+granite-4.0-h-tiny	cpu	fast	llama.cpp	0	28	4.3	65536	unsloth/granite-4.0-h-tiny-GGUF:Q4_K_M	-ngl 0
+qwen3.5-9b-cpu	cpu	strong	llama.cpp	0	14	5.7	32768	unsloth/Qwen3.5-9B-GGUF:Q4_K_M	-ngl 0
+granite-4.0-h-tiny	cpu	fast	llama.cpp	0	14	4.3	65536	unsloth/granite-4.0-h-tiny-GGUF:Q4_K_M	-ngl 0
+qwen3.5-4b-cpu	cpu	strong	llama.cpp	0	7	2.7	32768	unsloth/Qwen3.5-4B-GGUF:Q4_K_M	-ngl 0
+qwen3.5-2b	cpu	fast	llama.cpp	0	7	1.3	32768	unsloth/Qwen3.5-2B-GGUF:Q4_K_M	-ngl 0
+qwen3.5-2b	cpu	strong	llama.cpp	0	3.5	1.3	32768	unsloth/Qwen3.5-2B-GGUF:Q4_K_M	-ngl 0
+qwen3.5-0.8b	cpu	fast	llama.cpp	0	3.5	0.5	32768	unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M	-ngl 0

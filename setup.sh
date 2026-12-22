@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # =============================================================================
 #  Local AI coding setup (Linux)
-#  Ollama + auto-selected local model + Claude Code and/or OpenCode
-#  + caveman/ponytail + BMAD Method or GSD + Context7 MCP
-#  + Cartographer + review-report (+ colibri)
+#  OpenCode + llama-swap + llama.cpp (Strata where it fits) + local models
+#  + caveman/ponytail + BMAD Method or GSD + Context7 MCP + Cartographer + review-report
 #
 #  Usage:
 #    bash setup.sh                 # interactive
@@ -12,51 +11,50 @@
 #
 #  Options:
 #    -y, --yes                 accept all defaults (non-interactive)
-#    --agent claude|opencode|both
 #    --style caveman|ponytail|both|none   agent style (default caveman)
 #    --workflow bmad|gsd|both  project workflow (default bmad)
-#    --model <ollama-tag>      skip auto selection, use this model
+#    --model <id>[,<id>...]    models from models.tsv (default: the recommended strong + fast pair)
+#    --mode gpu|cpu|hybrid     offer only models of this kind
 #    --project <dir>           install the workflow into this project (repeatable)
 #    --context7-key <key>      Context7 API key (optional, higher rate limits)
 #    --no-extras               skip Cartographer and review-report
-#    --colibri                 also install colibri (experimental)
 #    --dry-run                 detect hardware, print recommendation, exit
 #    --simulate RAM,VRAM[,DISK] fake hardware in GB (for testing the picker)
 #    -h, --help
 # =============================================================================
 set -euo pipefail
 
-SCRIPT_VERSION="1.3.0"
-MODEL_ALIAS="local-coder"
-MIN_TPS=10        # below this many output tokens/s the setup switches to a faster model
-MIN_CTX=32768     # smallest context BMAD works with
-OLLAMA_URL="http://127.0.0.1:11434"
+SCRIPT_VERSION="2.0.0"
 CONTEXT7_URL="https://mcp.context7.com/mcp"
 CAVEMAN_REF="v5.1.0"  # shortcut: caveman pinned to a release tag, bump it to upgrade
+STRATA_REF="v0.2.36"  # shortcut: Strata pinned to a release tag, bump it to upgrade
+OC_PKG="@opencode/cli@2"
+SWAP_URL="http://127.0.0.1:8090"
+RAW_URL="https://raw.githubusercontent.com/KPharcos/ai-coding-setup/main"
 DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/ai-coding-setup"
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/ai-coding-setup"
 BIN_DIR="$HOME/.local/bin"
+LC_DIR="$DATA_DIR/llama.cpp"
+LS_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/llama-swap/config.yaml"
 OC_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/opencode/opencode.json"
 OC_SKILLS="${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills"
-CLAUDE_SETTINGS="$HOME/.claude/settings.json"
+OC_WRAPPER="$BIN_DIR/opencode"
+WRAP_MARK="# ai-coding-setup wrapper"
 
 # --------------------------------------------------------------- arguments ---
-ASSUME_YES=0; DRY_RUN=0; AGENT=""; STYLE=""; WORKFLOW=""; MODEL_OVERRIDE=""; C7_KEY=""; C7_KEY_SET=0
-WITH_EXTRAS=1; WITH_COLIBRI=""; SIMULATE=""; PROJECTS=()
-
-usage() { sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 0; }
-
+ASSUME_YES=0; DRY_RUN=0; STYLE=""; WORKFLOW=""; MODEL_OVERRIDE=""; HW_MODE=""; C7_KEY=""; C7_KEY_SET=0
+WITH_EXTRAS=1; SIMULATE=""; PROJECTS=(); a=""; p=""; REFUSED=""; FAILED=""
+usage() { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0; }
 while [ $# -gt 0 ]; do
   case "$1" in
     -y|--yes) ASSUME_YES=1 ;;
-    --agent) AGENT="${2:-}"; shift ;;
     --style) STYLE="${2:-}"; shift ;;
     --workflow) WORKFLOW="${2:-}"; shift ;;
     --model) MODEL_OVERRIDE="${2:-}"; shift ;;
+    --mode) HW_MODE="${2:-}"; shift ;;
     --project) PROJECTS+=("${2:-}"); shift ;;
     --context7-key) C7_KEY="${2:-}"; C7_KEY_SET=1; shift ;;
     --no-extras) WITH_EXTRAS=0 ;;
-    --colibri) WITH_COLIBRI=1 ;;
     --dry-run) DRY_RUN=1 ;;
     --simulate) SIMULATE="${2:-}"; shift ;;
     -h|--help) usage ;;
@@ -64,25 +62,20 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+case "$HW_MODE" in ""|gpu|cpu|hybrid) ;; *) echo "--mode must be gpu, cpu or hybrid"; exit 2 ;; esac
 
 # ----------------------------------------------------------------- output ---
-if [ -t 1 ]; then
-  C_B=$'\e[1m'; C_G=$'\e[32m'; C_Y=$'\e[33m'; C_R=$'\e[31m'; C_C=$'\e[36m'; C_0=$'\e[0m'
-else
-  C_B=""; C_G=""; C_Y=""; C_R=""; C_C=""; C_0=""
-fi
+C_B=""; C_G=""; C_Y=""; C_R=""; C_C=""; C_0=""
+[ -t 1 ] && { C_B=$'\e[1m'; C_G=$'\e[32m'; C_Y=$'\e[33m'; C_R=$'\e[31m'; C_C=$'\e[36m'; C_0=$'\e[0m'; }
 step() { printf '\n%s==> %s%s\n' "$C_B$C_C" "$*" "$C_0"; }
-info() { printf '    %s\n' "$*"; }
+info() { printf '    %s\n' "$@"; }
 ok()   { printf '    %s[ok]%s %s\n' "$C_G" "$C_0" "$*"; }
 warn() { printf '    %s[warn]%s %s\n' "$C_Y" "$C_0" "$*"; }
 die()  { printf '\n%s[error]%s %s\n' "$C_R" "$C_0" "$*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
-
 # Questions read from the terminal, so the script also works as `curl ... | bash`.
 TTY_OK=0
 if [ "$ASSUME_YES" -eq 0 ] && [ -r /dev/tty ] && { : </dev/tty; } 2>/dev/null; then TTY_OK=1; fi
-
-# ask VAR "Question" "default"
 ask() {  # ask VAR "question" [default] [secret]   (secret: typing is not shown)
   local __var="$1" __q="$2" __def="${3:-}" __ans="" __s=""
   [ "${4:-}" = secret ] && __s="-s"
@@ -109,276 +102,139 @@ fcalc() { awk "BEGIN{printf \"%.1f\", $1}"; }
 mkdir -p "$DATA_DIR" "$CONF_DIR" "$BIN_DIR"
 LOG_FILE="$DATA_DIR/setup-$(date +%Y%m%d-%H%M%S).log"
 if [ "$DRY_RUN" -eq 0 ]; then exec > >(tee -a "$LOG_FILE") 2>&1; fi
-
 printf '%sLocal AI coding setup for Linux, v%s%s\n' "$C_B" "$SCRIPT_VERSION" "$C_0"
 [ "$DRY_RUN" -eq 0 ] && info "Log: $LOG_FILE"
 [ "$(uname -s)" = "Linux" ] || die "This script is for Linux. On Windows use setup.cmd / setup.ps1."
 [ "$(id -u)" -eq 0 ] && warn "Running as root. Better: run as your normal user (sudo is used only where needed)."
+SUDO=""; [ "$(id -u)" -ne 0 ] && { have sudo && SUDO="sudo" || warn "sudo not found; system packages cannot be installed."; }
 
-SUDO=""
-if [ "$(id -u)" -ne 0 ]; then
-  if have sudo; then SUDO="sudo"; else warn "sudo not found; system packages cannot be installed."; fi
+# The model catalog and the config merger sit next to this script; fetched when it runs as `curl ... | bash`
+# (no script file then: a merge-config.js in the current folder must not run).
+if [ -f "${BASH_SOURCE[0]:-}" ] && [ -f "$(dirname "${BASH_SOURCE[0]}")/models.tsv" ]; then SRC_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+else
+  SRC_DIR="$DATA_DIR"
+  for f in models.tsv merge-config.js opencode-wrapper.sh; do curl -fsSL "$RAW_URL/$f" -o "$SRC_DIR/$f" || die "Could not download $f"; done
 fi
+CFG_JS="$SRC_DIR/merge-config.js"
 
 # ======================================================== hardware detection ===
 step "Detecting hardware"
-
 RAM_GB=$(awk '/^MemTotal:/ {printf "%.1f", $2/1024/1024}' /proc/meminfo)
 CPU_NAME=$(awk -F': ' '/^model name/ {print $2; exit}' /proc/cpuinfo 2>/dev/null || echo "unknown")
 CPU_CORES=$(nproc 2>/dev/null || echo "?")
-
 VRAM_GB="0"; GPU_NAME="none (CPU only)"; GPU_KIND="cpu"
 if have nvidia-smi && nvidia-smi -L >/dev/null 2>&1; then
-  # Use the largest single NVIDIA GPU (Ollama spreads big models, but one card is the safe estimate).
+  # The largest single NVIDIA GPU: the catalog's VRAM bands are per card.
   VRAM_MIB=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | sort -n | tail -1 | tr -d ' ')
-  if [ -n "$VRAM_MIB" ]; then
-    VRAM_GB=$(fcalc "$VRAM_MIB/1024")
-    GPU_NAME=$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -1)
-    GPU_KIND="nvidia"
-  fi
+  VRAM_GB=$(fcalc "${VRAM_MIB:-0}/1024")
+  GPU_NAME=$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -1)
+  GPU_KIND="nvidia"
+elif grep -qs 0x10de /sys/bus/pci/devices/*/vendor; then
+  warn "NVIDIA GPU found but nvidia-smi does not work (driver missing or updated without reboot): treating this machine as CPU only."
 else
-  # AMD (amdgpu driver exposes VRAM in sysfs, no ROCm tools needed)
-  best=0
-  for f in /sys/class/drm/card*/device/mem_info_vram_total; do
-    [ -r "$f" ] || continue
-    v=$(cat "$f"); [ "$v" -gt "$best" ] && best=$v
-  done
-  if [ "$best" -gt $((2*1024*1024*1024)) ]; then
-    VRAM_GB=$(fcalc "$best/1024/1024/1024"); GPU_KIND="amd"
-    GPU_NAME=$(lspci 2>/dev/null | grep -iE 'vga|3d|display' | grep -i amd | head -1 | sed 's/.*: //' || true)
-    [ -z "$GPU_NAME" ] && GPU_NAME="AMD GPU"
+  # AMD (amdgpu driver exposes VRAM in sysfs, no ROCm tools needed); llama.cpp uses it through Vulkan.
+  best=$(cat /sys/class/drm/card*/device/mem_info_vram_total 2>/dev/null | sort -n | tail -1 || true)
+  if [ "${best:-0}" -gt $((2*1024*1024*1024)) ]; then
+    VRAM_GB=$(fcalc "$best/1024/1024/1024"); GPU_KIND="amd"; GPU_NAME="AMD GPU"
   fi
 fi
-
-# Where Ollama keeps models: the systemd install uses /usr/share/ollama.
-MODELS_DIR="${OLLAMA_MODELS:-/usr/share/ollama/.ollama/models}"
-probe="$MODELS_DIR"; while [ ! -d "$probe" ] && [ "$probe" != "/" ]; do probe=$(dirname "$probe"); done
-DISK_GB=$(df -Pk "$probe" | awk 'NR==2 {printf "%.1f", $4/1024/1024}')
-
+# Models go to ~/.cache/huggingface (llama.cpp) and ~/.local/share/strata (Strata).
+DISK_GB=$(df -Pk "$HOME" | awk 'NR==2 {printf "%.1f", $4/1024/1024}')
 if [ -n "$SIMULATE" ]; then
   IFS=',' read -r s_ram s_vram s_disk <<<"$SIMULATE"
   RAM_GB="${s_ram:-$RAM_GB}"; VRAM_GB="${s_vram:-0}"; DISK_GB="${s_disk:-500}"
-  GPU_NAME="simulated"; [ "$VRAM_GB" = "0" ] && GPU_NAME="none (simulated)"
+  GPU_NAME="simulated"; GPU_KIND="nvidia"
+  fge 0 "$VRAM_GB" && { GPU_NAME="none (simulated)"; GPU_KIND="cpu"; }
   warn "Simulated hardware: RAM ${RAM_GB} GB, VRAM ${VRAM_GB} GB, disk ${DISK_GB} GB"
 fi
-
-info "CPU : $CPU_NAME ($CPU_CORES threads)"
-info "RAM : ${RAM_GB} GB"
+info "CPU : $CPU_NAME ($CPU_CORES threads), RAM ${RAM_GB} GB"
 info "GPU : $GPU_NAME$( [ "$VRAM_GB" != "0" ] && printf ' (%s GB VRAM)' "$VRAM_GB")"
 info "Disk: ${DISK_GB} GB free for models"
-[ "$GPU_KIND" = "amd" ] && warn "AMD GPU: Ollama uses ROCm on supported Radeon cards; if yours is not supported it falls back to CPU."
 
-PKG=""
-for p in apt-get dnf pacman zypper; do have "$p" && { PKG="$p"; break; }; done
-
-# ============================================================ GPU drivers ===
-# A GPU without a working driver makes Ollama fall back to the CPU (10x slower), so check first.
-if [ -z "$SIMULATE" ]; then
-  step "Checking GPU drivers"
-  HAS_NV=0; HAS_AMD=0; DRIVER_BAD=""; NV_NEED=550
-  # PCI display devices straight from sysfs (no lspci needed). 0x10de = NVIDIA, 0x1002 = AMD.
-  for d in /sys/bus/pci/devices/*; do
-    case "$(cat "$d/class" 2>/dev/null)" in 0x03*) ;; *) continue ;; esac
-    case "$(cat "$d/vendor" 2>/dev/null)" in 0x10de) HAS_NV=1 ;; 0x1002) HAS_AMD=1 ;; esac
+# ============================================================ model catalog ===
+# models.tsv: one row per (model, hardware band); the order is the priority. Header line first, tab separated.
+ROWS=()
+while IFS= read -r line; do [ -n "$line" ] && ROWS+=("$line"); done < <(tail -n +2 "$SRC_DIR/models.tsv")
+# The helpers below are one-liners up to strata_fallback (tests/check.sh cuts them out by that layout).
+row() { IFS=$'\t' read -r R_ID R_MODE R_ROLE R_ENGINE R_VRAM R_RAM R_SIZE R_CTX R_HF R_ARGS <<<"$1"; }
+find_row() { local r; for r in "${ROWS[@]}"; do row "$r"; [ "$R_ID" = "$1" ] && return 0; done; return 1; }
+# gpu and hybrid rows need a usable GPU; --mode offers one kind only
+mode_ok() { if [ -n "$HW_MODE" ]; then [ "$1" = "$HW_MODE" ]; else [ "$1" = cpu ] || [ "$GPU_KIND" != cpu ]; fi; }
+fit() { if ! fge "$VRAM_GB" "$R_VRAM" || ! fge "$RAM_GB" "$R_RAM"; then echo no; elif [[ " ${LAST_MODELS:-} " == *" $R_ID "* ]] || fge "$DISK_GB" "$(fcalc "$R_SIZE+3")"; then echo ok; else echo disk; fi; }
+picked() { case " ${PICKS[*]:-} " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
+runs_on() { case "$R_ENGINE $R_ARGS" in strata*) echo GPU+RAM ;; *"-ngl 999"*) echo GPU ;; *"-ngl 0"*) echo CPU ;; *) echo GPU+RAM ;; esac; }
+strata_ok() { local out; [ "$STRATA" = false ] && { warn "Strata is missing: $R_ID cannot run."; return 1; }; out=$("$STRATA" launch --family "${R_HF%%:*}" --model "${R_HF#*:}" --plan --no-tui --yes 2>&1) && return 0; warn "Strata refuses $R_ID:"; printf '%s\n' "$out" | tail -5 | sed 's/^/      /'; return 1; }
+# A Strata pick that Strata's own --plan check refuses is replaced by the next fitting strong row.
+strata_fallback() {
+  local i r refused after
+  for i in "${!PICKS[@]}"; do
+    find_row "${PICKS[$i]}"
+    if [ "$R_ENGINE" != strata ] || strata_ok; then continue; fi
+    refused=$R_ID; after=0; PICKS[i]=""; REFUSED="${REFUSED:-} $R_ID"
+    for r in "${ROWS[@]}"; do
+      row "$r"
+      if [ "$R_ID" = "$refused" ]; then after=1; continue; fi
+      [ "$after" = 1 ] && [ "$R_ROLE" = strong ] && mode_ok "$R_MODE" && [ "$(fit)" = ok ] && ! picked "$R_ID" || continue
+      if [ "$R_ENGINE" = strata ] && ! strata_ok; then continue; fi
+      PICKS[i]=$R_ID; ok "Using $R_ID instead of $refused"; break
+    done
   done
-  if [ "$HAS_NV" -eq 1 ]; then
-    if [ "$GPU_KIND" = "nvidia" ]; then
-      NV_DRV=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1 | tr -d ' ')
-      NV_CC=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | sort -n | head -1 | tr -d ' ')
-      # Ollama: driver 550+, and 570+ for old cards (compute capability below 7.0)
-      NV_NEED=550; [ -n "$NV_CC" ] && ! fge "$NV_CC" 7 && NV_NEED=570
-      if [ "${NV_DRV%%.*}" -ge "$NV_NEED" ] 2>/dev/null; then ok "NVIDIA driver $NV_DRV (Ollama needs $NV_NEED+)"
-      else warn "NVIDIA driver $NV_DRV is too old: Ollama needs $NV_NEED or newer, else it runs on the CPU."; DRIVER_BAD=nvidia; fi
-    elif [ -e /proc/driver/nvidia/version ]; then
-      warn "NVIDIA driver is installed but nvidia-smi does not work (driver updated without reboot?)."; DRIVER_BAD=nvidia
-    elif [ -d /sys/module/nouveau ]; then
-      warn "NVIDIA GPU runs on the open 'nouveau' driver: it has no CUDA, Ollama cannot use the GPU."; DRIVER_BAD=nvidia
-    else
-      warn "NVIDIA GPU found but no NVIDIA driver is installed."; DRIVER_BAD=nvidia
-    fi
-  fi
-  if [ "$HAS_AMD" -eq 1 ]; then
-    if [ ! -d /sys/module/amdgpu ]; then
-      warn "AMD GPU found but the amdgpu kernel driver is not loaded."; DRIVER_BAD="${DRIVER_BAD:-amd}"
-    elif [ ! -e /dev/kfd ]; then
-      warn "amdgpu is loaded but /dev/kfd is missing: no ROCm compute, Ollama will use the CPU."; DRIVER_BAD="${DRIVER_BAD:-amd}"
-    else
-      ok "AMD amdgpu driver and /dev/kfd present (Ollama needs the ROCm v7 kernel driver)"
-    fi
-  fi
-  [ "$HAS_NV$HAS_AMD" = "00" ] && ok "No NVIDIA/AMD GPU: models run on the CPU"
-
-  if [ -n "$DRIVER_BAD" ]; then
-    if [ "$DRIVER_BAD" = "nvidia" ]; then
-      case "$PKG" in
-        apt-get) info "Install: sudo ubuntu-drivers install   (Debian: sudo apt install nvidia-driver)" ;;
-        dnf)     info "Install: enable RPM Fusion, then: sudo dnf install akmod-nvidia" ;;
-        pacman)  info "Install: sudo pacman -S nvidia-open   (cards older than RTX 20xx: nvidia-580xx from AUR)" ;;
-        *)       info "Install the proprietary NVIDIA driver from your distro (version $NV_NEED+ or newer)." ;;
-      esac
-    else
-      info "Install ROCm v7 with amdgpu-install: https://rocm.docs.amd.com/projects/install-on-linux/en/latest/"
-    fi
-    info "Then reboot and run this setup again."
-    ask_yn "Continue now without GPU acceleration (CPU only, slower)?" y || die "Stopped: fix the GPU driver, reboot, rerun."
-    # Size the model for the CPU, since Ollama will not use the GPU.
-    VRAM_GB="0"; GPU_KIND="cpu"; GPU_NAME="$GPU_NAME (not used: driver problem)"
-  fi
-fi
-
-# ============================================================ model picker ===
-# Speed first: non-thinking MoE models lead. Every entry has tool calling (needed by BMAD).
-# tag | download GB (Q4, approx) | kind | thinking | description
-#   kind: moe = few active params, OK on CPU/GPU split; dense = needs to fit the GPU;
-#         small = tiny model, fast even on CPU;
-#         engram = MoE that reads its n-gram tables from disk (Qwen4): needs less memory than its size
-#   thinking: none = model never thinks; off = thinking switched off; low = minimum (gpt-oss)
-CATALOG=(
-  "qwen3-coder-next|52|moe|none|Qwen3-Coder-Next 80B-A3B - best quality, no thinking"
-  "hf.co/bartowski/Qwen4-35B-A3B-GGUF:IQ3_XXS|28.8|engram|off|Qwen4 35B-A3B 3-bit - fits 8 GB GPU + 32 GB RAM, thinking off"
-  "qwen3-coder:30b|19|moe|none|Qwen3-Coder 30B-A3B - fast agentic coder, no thinking"
-  "qwen3.6:35b|24|moe|off|Qwen3.6 35B-A3B - newer, thinking switched off"
-  "qwen4:35b-a3b|37|engram|off|Qwen4 35B-A3B - newest, bigger download, thinking off"
-  "qwen3.8:27b|18|dense|off|Qwen3.8 27B - strong but dense: GPU only, thinking off"
-  "gpt-oss:20b|14|moe|low|gpt-oss 20B - 16 GB machines, low reasoning effort"
-  "qwen3.5:9b|6.6|dense|off|Qwen3.5 9B - 8-12 GB GPU, thinking off"
-  "granite4:tiny-h|4.2|moe|none|Granite 4 Tiny 7B-A1B - weak PC, very fast on CPU"
-  "granite4:micro-h|1.9|small|none|Granite 4 Micro 3B - 8 GB RAM minimum, /bmad-build only"
-)
-
-# Memory Ollama may use when the model is split between GPU and system RAM.
-USABLE_GB=$(fcalc "$VRAM_GB + $RAM_GB*0.75 - 2")
-
-# mem_of SIZE KIND -> GB the model needs when split between GPU and RAM
-# shortcut: 0.66 comes from one machine (8 GB GPU + 31 GB RAM): Qwen4 IQ2_S/IQ3_XXS/Q4_K_M held 0.71-0.77x the
-# download at 64k context, which 0.66x plus the 3 GB below matches. Re-measure when more machines report.
-mem_of() { if [ "$2" = "engram" ]; then fcalc "$1*0.66"; else echo "$1"; fi; }
-# fit_of SIZE KIND -> fast | ok | slow | no | disk
-fit_of() {
-  local size="$1" kind="$2"
-  fge "$DISK_GB" "$(fcalc "$size+3")" || { echo disk; return; }
-  if fge "$VRAM_GB" "$(fcalc "$size+2.5")"; then echo fast; return; fi
-  # shortcut: Qwen4 was only measured with an 8 GB GPU; without a GPU it is not recommended. Measure, then drop this.
-  if [ "$kind" = "engram" ] && ! fge "$VRAM_GB" 6; then fge "$USABLE_GB" "$(fcalc "$size+3")" && echo slow || echo no; return; fi
-  if { [ "$kind" = "moe" ] || [ "$kind" = "engram" ]; } && fge "$USABLE_GB" "$(fcalc "$(mem_of "$size" "$kind")+3")"; then echo ok; return; fi
-  if [ "$kind" = "small" ] && fge "$USABLE_GB" "$(fcalc "$size+2")"; then echo ok; return; fi
-  if [ "$kind" = "dense" ] && fge 10 "$size" && fge "$USABLE_GB" "$(fcalc "$size+3")"; then echo slow; return; fi
-  echo no
+  read -r -a PICKS <<<"${PICKS[*]}"
 }
-fit_text() {
-  case "$1" in
-    fast) echo "fast (all on GPU)" ;;
-    ok)   echo "ok (CPU/GPU split)" ;;
-    slow) echo "slow (spills to CPU)" ;;
-    disk) echo "not enough disk" ;;
-    *)    echo "too big" ;;
-  esac
-}
-fit_color() { case "$1" in fast|ok) echo "$C_G" ;; slow) echo "$C_Y" ;; *) echo "$C_R" ;; esac; }
-# ctx_for SIZE FIT KIND -> context length to configure
-ctx_for() {
-  local size="$1" fit="$2" spare
-  if [ "$fit" = "fast" ]; then spare=$(fcalc "$VRAM_GB - $size")
-  else spare=$(fcalc "$USABLE_GB - $(mem_of "$size" "$3") - 3"); fi
-  if fge "$spare" 5; then echo 65536; else echo 32768; fi
-}
-
-REC_IDX=-1; SLOW_IDX=-1; FAST_TOP_IDX=-1; pick=""; a=""; p=""
-# The last run's picks are the defaults, so a rerun (also with --yes) keeps them and downloads nothing new.
-CHOICES="$CONF_DIR/choices.conf"
-LAST_AGENT=""; LAST_STYLE=""; LAST_WORKFLOW=""; LAST_MODEL=""
+CHOICES="$CONF_DIR/choices.conf"; LAST_STYLE=""; LAST_WORKFLOW=""; LAST_MODELS=""; LAST_PENDING=""  # pending: Strata launch failed
 # shellcheck disable=SC1090
 [ -f "$CHOICES" ] && . "$CHOICES"
-
-step "Choosing the best model for this machine"
-printf '    %-3s %-18s %-6s %-24s %s\n' "#" "Model" "GB" "Fit" "Notes"
-for i in "${!CATALOG[@]}"; do
-  IFS='|' read -r tag size kind think desc <<<"${CATALOG[$i]}"
-  fit=$(fit_of "$size" "$kind")
-  if [ "$REC_IDX" -lt 0 ] && { [ "$fit" = "fast" ] || [ "$fit" = "ok" ]; }; then REC_IDX=$i; fi
-  if [ "$SLOW_IDX" -lt 0 ] && [ "$fit" = "slow" ]; then SLOW_IDX=$i; fi
-  if [ "$FAST_TOP_IDX" -lt 0 ] && [ "$i" -lt 6 ] && [ "$fit" = "fast" ]; then FAST_TOP_IDX=$i; fi
-  printf '    %-3s %-18s %-6s %s%-24s%s %s\n' "$((i+1)))" "$tag" "$size" "$(fit_color "$fit")" "$(fit_text "$fit")" "$C_0" "$desc"
+step "Models for this machine"
+[ -n "$HW_MODE" ] && info "Only $HW_MODE models (--mode $HW_MODE)"
+printf '    %-4s %-24s %-9s %-8s %6s %5s  %s\n' "#" "Model" "Engine" "Runs on" "GB" "Ctx" "Fit"
+IDS=(); OK_IDS=" "; REC_STRONG=""; REC_FAST=""; FAST_OK=""; SMALL=""; SMALL_GB=999; SMALL_NEED=""
+for r in "${ROWS[@]}"; do
+  row "$r"; mode_ok "$R_MODE" || continue
+  fge "$SMALL_GB" "$R_SIZE" && { SMALL="$R_ID"; SMALL_GB="$R_SIZE"; SMALL_NEED="RAM $R_RAM GB, VRAM $R_VRAM GB, disk $(fcalc "$R_SIZE+3") GB"; }
+  f=$(fit); [ "$f" = no ] && continue
+  if [ "$f" = ok ]; then
+    OK_IDS="$OK_IDS$R_ID "
+    [ -z "$REC_STRONG" ] && [ "$R_ROLE" = strong ] && REC_STRONG=$R_ID
+    [ "$R_ROLE" = fast ] && FAST_OK="$FAST_OK $R_ID"
+  fi
+  case " ${IDS[*]:-} " in *" $R_ID "*) continue ;; esac
+  IDS+=("$R_ID")
+  printf '    %-4s %-24s %-9s %-8s %6s %4sk  %s%s%s\n' "${#IDS[@]})" "$R_ID" "$R_ENGINE" "$(runs_on)" "$R_SIZE" "$((R_CTX/1024))" \
+    "$( [ "$f" = ok ] && echo "$C_G" || echo "$C_Y")" "$( [ "$f" = ok ] && echo ok || echo "disk (needs $(fcalc "$R_SIZE+3") GB free)")" "$C_0"
 done
-# Speed first: a strong model that fits fully in VRAM beats a bigger one split onto the CPU.
-[ "$FAST_TOP_IDX" -ge 0 ] && REC_IDX=$FAST_TOP_IDX
-[ "$REC_IDX" -lt 0 ] && REC_IDX=$SLOW_IDX
-
+# The fast pick is chosen after the strong one, so the pair is never the same model twice.
+for id in $FAST_OK; do [ "$id" != "$REC_STRONG" ] && { REC_FAST=$id; break; }; done
+if [ -z "$REC_STRONG" ]; then
+  [ "${#IDS[@]}" -eq 0 ] && printf '    %-4s %-24s %s%s%s\n' "-" "$SMALL" "$C_R" "does not fit" "$C_0"
+  die "No model fits this machine (RAM ${RAM_GB} GB, VRAM ${VRAM_GB} GB, disk ${DISK_GB} GB). $SMALL needs $SMALL_NEED."
+fi
+printf '\n    %sRecommended: %s%s%s\n' "$C_B" "$REC_STRONG" "${REC_FAST:+ + $REC_FAST}" "$C_0"
+if ! fge "$RAM_GB" 7 && ! fge "$VRAM_GB" 5.5; then
+  warn "Under 8 GB of memory only tiny models run: agent work is limited (small, single-file tasks)."
+fi
+find_row "$REC_STRONG"; WEAK=0; [ "$R_CTX" -lt 65536 ] && WEAK=1
+known() { find_row "$1"; }
+DEF_PICKS="$REC_STRONG${REC_FAST:+ $REC_FAST}"
+# Earlier models stay the default; with --mode only those listed for that mode.
+KEEP=""; for id in $LAST_MODELS $LAST_PENDING; do known "$id" && { [ -z "$HW_MODE" ] || [[ " ${IDS[*]:-} " == *" $id "* ]]; } && KEEP="$KEEP $id"; done
+[ -n "$KEEP" ] && { DEF_PICKS="${KEEP# }"; info "Last time: $DEF_PICKS (Enter keeps them$([ -n "$LAST_PENDING" ] && echo "; still to download: $LAST_PENDING" || echo ', nothing new to download'))"; }
+PICKS=()
 if [ -n "$MODEL_OVERRIDE" ]; then
-  MODEL_TAG="$MODEL_OVERRIDE"; MODEL_FIT="manual"; MODEL_CTX=32768
-  for i in "${!CATALOG[@]}"; do
-    IFS='|' read -r tag size kind think desc <<<"${CATALOG[$i]}"
-    if [ "$tag" = "$MODEL_TAG" ]; then MODEL_FIT=$(fit_of "$size" "$kind"); MODEL_CTX=$(ctx_for "$size" "$MODEL_FIT" "$kind"); fi
+  for id in ${MODEL_OVERRIDE//,/ }; do
+    if ! known "$id"; then
+      printf '[error] Unknown model id: %s\nValid ids:\n' "$id" >&2; cut -f1 "$SRC_DIR/models.tsv" | tail -n +2 | sort -u | sed 's/^/  /' >&2; exit 2
+    fi
+    picked "$id" || PICKS+=("$id")
+    [[ "$OK_IDS" == *" $id "* ]] || warn "$id probably does not fit this machine; it may fail to load or be very slow."
   done
-  info "Model from --model: $MODEL_TAG"
-else
-  if [ "$REC_IDX" -lt 0 ]; then
-    warn "This machine is below the minimum for local agentic coding (about 12 GB RAM)."
-    warn "You can still try the smallest model, but expect poor results."
-    REC_IDX=$(( ${#CATALOG[@]} - 1 ))
-  fi
-  IFS='|' read -r rtag _ _ _ _ <<<"${CATALOG[$REC_IDX]}"
-  printf '\n    %sRecommended: %s%s\n' "$C_B" "$rtag" "$C_0"
-  DEF_PICK=$((REC_IDX+1))
-  if [ -n "$LAST_MODEL" ]; then
-    DEF_PICK="$LAST_MODEL"
-    for i in "${!CATALOG[@]}"; do
-      IFS='|' read -r tag _ _ _ _ <<<"${CATALOG[$i]}"
-      if [ "$tag" = "$LAST_MODEL" ]; then DEF_PICK=$((i+1)); fi
-    done
-    info "Last time: $LAST_MODEL (Enter keeps it, nothing new to download)"
-  fi
-  ask pick "Press Enter to accept, or type a number 1-${#CATALOG[@]} or any Ollama tag" "$DEF_PICK"
-  if [[ "$pick" =~ ^[0-9]+$ ]] && [ "$pick" -ge 1 ] && [ "$pick" -le "${#CATALOG[@]}" ]; then
-    IFS='|' read -r MODEL_TAG size kind _ _ <<<"${CATALOG[$((pick-1))]}"
-    MODEL_FIT=$(fit_of "$size" "$kind"); MODEL_CTX=$(ctx_for "$size" "$MODEL_FIT" "$kind")
-    { [ "$MODEL_FIT" = "no" ] || [ "$MODEL_FIT" = "disk" ]; } && warn "That model probably does not fit; it may fail to load or be very slow."
-  else
-    MODEL_TAG="$pick"; MODEL_FIT="manual"; MODEL_CTX=32768
-  fi
 fi
-# Thinking mode of a model (unknown tags: try to switch it off)
-think_of() {
-  local t="off" tag think
-  for i in "${!CATALOG[@]}"; do
-    IFS='|' read -r tag _ _ think _ <<<"${CATALOG[$i]}"
-    [ "$tag" = "$1" ] && t="$think"
-  done
-  echo "$t"
-}
-# Weak machine: small model or short context. Claude Code's own prompt is large, OpenCode's is lighter.
-weak_of() {
-  if [ "$MODEL_CTX" -lt 65536 ] || [[ "$MODEL_TAG" == granite4:* ]] || [ "$MODEL_TAG" = "qwen3.5:9b" ]; then echo 1; else echo 0; fi
-}
-MODEL_THINK=$(think_of "$MODEL_TAG")
-# Granite 4 "-h" models are hybrid (Mamba): their context costs little memory, so give BMAD 64k.
-[[ "$MODEL_TAG" == granite4:*-h ]] && MODEL_CTX=65536
-WEAK=$(weak_of)
-ok "Model: $MODEL_TAG  (context ${MODEL_CTX} tokens, thinking: $MODEL_THINK, served as '$MODEL_ALIAS')"
-[ "$WEAK" -eq 1 ] && warn "Weak-machine mode: use OpenCode and a light workflow like BMAD's /bmad-build (Claude Code wants 64k+ context)."
-
-if [ "$DRY_RUN" -eq 1 ]; then
-  info "Dry run: nothing was installed."
-  exit 0
-fi
+ok "Models: ${PICKS[*]:-$DEF_PICKS}"
+[ "$DRY_RUN" -eq 1 ] && { info "Dry run: nothing was installed."; exit 0; }
 
 # ================================================================ questions ===
 step "A few questions (Enter = default)"
-
-if [ -z "$AGENT" ]; then
-  info "Coding agent: 1) Claude Code   2) OpenCode   3) both"
-  DEF_AGENT=3; [ "$WEAK" -eq 1 ] && DEF_AGENT=2
-  case "$LAST_AGENT" in claude) DEF_AGENT=1 ;; opencode) DEF_AGENT=2 ;; both) DEF_AGENT=3 ;; esac
-  ask a "Choose" "$DEF_AGENT"
-  case "$a" in 1) AGENT=claude ;; 2) AGENT=opencode ;; *) AGENT=both ;; esac
-fi
-case "$AGENT" in claude|opencode|both) ;; *) die "--agent must be claude, opencode or both" ;; esac
-USE_CLAUDE=0; USE_OC=0
-[ "$AGENT" != "opencode" ] && USE_CLAUDE=1
-[ "$AGENT" != "claude" ] && USE_OC=1
-
 # Defaults are the lightest: caveman cuts output tokens (the slow part on a local model),
-# BMAD runs step by step (GSD's parallel subagents queue up on Ollama's single slot).
+# BMAD runs step by step (GSD's parallel subagents queue up on the single local model).
 if [ -z "$STYLE" ]; then
   info "Agent style: 1) caveman (short replies, fewer tokens)   2) ponytail (smallest code change)   3) both   4) none"
   DEF_STYLE=1
@@ -387,7 +243,6 @@ if [ -z "$STYLE" ]; then
   case "$a" in 2) STYLE=ponytail ;; 3) STYLE=both ;; 4) STYLE=none ;; *) STYLE=caveman ;; esac
 fi
 case "$STYLE" in caveman|ponytail|both|none) ;; *) die "--style must be caveman, ponytail, both or none" ;; esac
-
 if [ -z "$WORKFLOW" ]; then
   info "Workflow: 1) BMAD Method (step by step, light)   2) GSD - Get Shit Done (parallel subagents, heavier)   3) both"
   DEF_WF=1; [ "$LAST_WORKFLOW" = "gsd" ] && DEF_WF=2; [ "$LAST_WORKFLOW" = "both" ] && DEF_WF=3
@@ -402,22 +257,20 @@ case "$WORKFLOW" in
 esac
 wf_has() { [ "$WORKFLOW" = both ] || [ "$WORKFLOW" = "$1" ]; }
 wf_has gsd && [ "$WEAK" -eq 1 ] && warn "GSD runs parallel subagents with big contexts; on this machine BMAD's /bmad-build is faster."
-
-CLAUDE_DEFAULT_LOCAL=0
-if [ "$USE_CLAUDE" -eq 1 ]; then
-  info "Claude Code: 'claude-local' always uses the local model; plain 'claude' keeps your Anthropic login."
-  ask_yn "Make the local model the default for plain 'claude' and the VS Code extension too?" n && CLAUDE_DEFAULT_LOCAL=1
+if [ "${#PICKS[@]}" -eq 0 ]; then
+  info "Models: one or more numbers from the list (or ids), e.g. '1 3'. Several can be installed; OpenCode switches between them."
+  ask a "Models" "$DEF_PICKS"
+  for t in ${a//,/ }; do
+    if [[ "$t" =~ ^[0-9]+$ ]] && [ "$t" -ge 1 ] && [ "$t" -le "${#IDS[@]}" ]; then t="${IDS[$((t-1))]}"; fi
+    if known "$t"; then picked "$t" || PICKS+=("$t"); else warn "Unknown model: $t (skipped)"; fi
+  done
+  [ "${#PICKS[@]}" -eq 0 ] && read -r -a PICKS <<<"$DEF_PICKS"
 fi
-
 if [ "$C7_KEY_SET" -eq 0 ]; then
   info "Context7 works without a key (lower rate limit). Free key: https://context7.com/dashboard"
   ask C7_KEY "Context7 API key (Enter = none, typing is hidden)" "" secret
 fi
-
-if [ "$WITH_EXTRAS" -eq 1 ]; then
-  ask_yn "Install Cartographer (codebase map) and review-report (HTML diff walkthrough)?" y || WITH_EXTRAS=0
-fi
-
+[ "$WITH_EXTRAS" -eq 1 ] && { ask_yn "Install Cartographer (codebase map) and review-report (HTML diff walkthrough)?" y || WITH_EXTRAS=0; }
 if [ "${#PROJECTS[@]}" -eq 0 ] && [ "$TTY_OK" -eq 1 ]; then
   info "$WF_NAME is installed per project. You can also do it later with: ${INIT_CMDS// / <dir>, } <dir>"
   while true; do
@@ -428,62 +281,36 @@ if [ "${#PROJECTS[@]}" -eq 0 ] && [ "$TTY_OK" -eq 1 ]; then
   done
 fi
 
-if [ -z "$WITH_COLIBRI" ]; then
-  WITH_COLIBRI=0
-  if fge "$RAM_GB" 30; then
-    info "colibri (experimental) runs huge MoE models like GLM-5.2 by streaming them from disk."
-    info "Needs a fast NVMe SSD and a lot of disk; it is much slower than Ollama."
-    ask_yn "Also install colibri?" n && WITH_COLIBRI=1
-  fi
-fi
-
 # ============================================================ prerequisites ===
 step "Dependency check (system packages)"
+PKG=""
+for p in apt-get dnf pacman zypper; do have "$p" && { PKG="$p"; break; }; done
 pkg_install() {
   [ -z "$SUDO" ] && [ "$(id -u)" -ne 0 ] && { warn "Cannot install $* (no sudo)."; return 1; }
-  case "$PKG" in
-    apt-get) $SUDO apt-get update -qq && $SUDO apt-get install -y -qq "$@" ;;
-    dnf)     $SUDO dnf install -y -q "$@" ;;
-    pacman)  $SUDO pacman -S --needed --noconfirm "$@" ;;
-    zypper)  $SUDO zypper -q install -y "$@" ;;
-    *) warn "Unknown package manager; please install: $*"; return 1 ;;
-  esac
+  case "$PKG" in apt-get) $SUDO apt-get update -qq && $SUDO apt-get install -y -qq "$@" ;; dnf) $SUDO dnf install -y -q "$@" ;;
+    pacman) $SUDO pacman -S --needed --noconfirm "$@" ;; zypper) $SUDO zypper -q install -y "$@" ;;
+    *) warn "Unknown package manager; please install: $*"; return 1 ;; esac
 }
 need=()
-# zstd: the Ollama installer unpacks with it; python3: Cartographer fallback
-for c in curl git python3 zstd; do
-  if have "$c"; then ok "$c"; else warn "$c missing"; need+=("$c"); fi
-done
+# flock (util-linux): the opencode wrapper counts open sessions with it; python3: Cartographer fallback
+for c in curl git tar flock python3; do if have "$c"; then ok "$c"; else warn "$c missing"; need+=("${c/flock/util-linux}"); fi; done
 # Node.js from nvm needs libatomic, which minimal installs lack (Arch ships it in gcc-libs)
 if grep -q 'libatomic\.so\.1' <<<"$(PATH="$PATH:/sbin:/usr/sbin" ldconfig -p 2>/dev/null)"; then ok "libatomic"
-else
-  warn "libatomic missing"
-  case "$PKG" in apt-get|zypper) need+=(libatomic1) ;; dnf) need+=(libatomic) ;; esac
-fi
-if [ "$WITH_COLIBRI" -eq 1 ] && ! have gcc; then
-  case "$PKG" in apt-get) need+=(build-essential) ;; pacman) need+=(base-devel) ;; *) need+=(gcc make) ;; esac
-fi
-if [ "${#need[@]}" -gt 0 ]; then
-  info "Installing: ${need[*]}"
-  pkg_install "${need[@]}" || warn "Some packages failed; continuing."
-fi
-have curl || die "curl is required."
-have git  || die "git is required."
+else warn "libatomic missing"; case "$PKG" in apt-get|zypper) need+=(libatomic1) ;; dnf) need+=(libatomic) ;; esac; fi
+[ "${#need[@]}" -gt 0 ] && { info "Installing: ${need[*]}"; pkg_install "${need[@]}" || warn "Some packages failed; continuing."; }
+for c in curl git tar flock; do have "$c" || die "$c is required."; done
 have python3 || warn "python3 still missing; Cartographer needs uv or python3."
-
 export PATH="$BIN_DIR:$PATH"
 
 # ---------------------------------------------------------------- Node.js ---
 NODE_MIN=22; wf_has gsd && NODE_MIN=24  # GSD needs Node 24+
-step "Node.js ($NODE_MIN+ needed by $WF_NAME and review-report)"
+step "Node.js ($NODE_MIN+ needed by OpenCode's config merge, $WF_NAME and review-report)"
 node_major() { local m; m=$(node -v 2>/dev/null | sed 's/^v//; s/\..*//'); echo "${m:-0}"; }
 NODE_MAJOR=$(node_major 2>/dev/null || true)
 if [ -z "$NODE_MAJOR" ] || [ "$NODE_MAJOR" -lt "$NODE_MIN" ]; then
   info "Installing Node.js LTS with nvm (user level, no sudo)"
   export NVM_DIR="$HOME/.nvm"
-  if [ ! -s "$NVM_DIR/nvm.sh" ]; then
-    curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh | bash >/dev/null
-  fi
+  [ -s "$NVM_DIR/nvm.sh" ] || curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh | bash >/dev/null
   set +eu  # nvm is not compatible with strict mode
   # shellcheck disable=SC1091
   . "$NVM_DIR/nvm.sh"
@@ -495,563 +322,237 @@ have node || die "Node.js install failed."
 [ "$(node_major)" -ge "$NODE_MIN" ] || die "Node.js $NODE_MIN+ needed. node -v says: $(node -v 2>&1 | head -1)"
 ok "Node.js $(node -v), npm $(npm -v)"
 
-# ------------------------------------------------------------------- Ollama ---
-step "Ollama"
-if ! have ollama; then
-  info "Installing Ollama (official installer, needs sudo)"
-  curl -fsSL https://ollama.com/install.sh | sh
-fi
-have ollama || die "Ollama install failed."
-ollama_ver() { ollama --version 2>&1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | tail -1; }
-ok "Ollama $(ollama_ver)"
-
-# Speed tuning: flash attention + 8-bit KV cache (half the context memory), keep the model
-# loaded between requests (no reload pauses), one request slot (all memory for one context).
-# No timeouts: model loads may take as long as needed, the model never unloads by itself.
-OLLAMA_TUNING=(OLLAMA_FLASH_ATTENTION=1 OLLAMA_KV_CACHE_TYPE=q8_0 OLLAMA_KEEP_ALIVE=-1 OLLAMA_LOAD_TIMEOUT=0 OLLAMA_NUM_PARALLEL=1 OLLAMA_MAX_LOADED_MODELS=1)
-OLLAMA_SVC=0
-if have systemctl && systemctl list-unit-files ollama.service >/dev/null 2>&1 && [ -n "$SUDO$( [ "$(id -u)" -eq 0 ] && echo root)" ]; then
-  OVR=/etc/systemd/system/ollama.service.d/ai-coding-setup.conf
-  OVR_WANT=$(printf '[Service]\n'; for kv in "${OLLAMA_TUNING[@]}"; do printf 'Environment="%s"\n' "$kv"; done)
-  # Same settings and running: no sudo prompt, no restart (a restart unloads the model).
-  if [ "$(cat "$OVR" 2>/dev/null)" = "$OVR_WANT" ] && systemctl is-active --quiet ollama; then
-    ok "Ollama service already tuned (speed settings, no load timeout, model stays loaded)"
-  else
-    $SUDO mkdir -p "$(dirname "$OVR")"
-    printf '%s\n' "$OVR_WANT" | $SUDO tee "$OVR" >/dev/null
-    $SUDO systemctl daemon-reload
-    $SUDO systemctl enable --now ollama >/dev/null 2>&1 || true
-    $SUDO systemctl restart ollama
-    ok "Ollama service tuned (speed settings, no load timeout, model stays loaded)"
-  fi
-  OLLAMA_SVC=1
-fi
-
-ollama_up() { curl -fsS "$OLLAMA_URL/api/version" >/dev/null 2>&1; }
-# The service needs a moment after restart: starting our own server then would grab the port
-# and put models in ~/.ollama, which the service never sees (lost after reboot).
-if [ "$OLLAMA_SVC" -eq 0 ] && ! ollama_up; then
-  info "Starting 'ollama serve' in the background"
-  env "${OLLAMA_TUNING[@]}" nohup ollama serve >"$DATA_DIR/ollama-serve.log" 2>&1 &
-fi
-waited=0
-until ollama_up; do
-  sleep 1; waited=$((waited+1))
-  if [ $((waited % 30)) -eq 0 ]; then
-    info "Still waiting for Ollama (${waited}s, no time limit; Ctrl+C to stop)..."
-    [ "$OLLAMA_SVC" -eq 1 ] && info "The service may be failing: journalctl -u ollama -n 30"
-  fi
-done
-ok "Ollama server running"
-
-# ------------------------------------------------------------------- model ---
-install_model() {
-  step "Downloading $MODEL_TAG (this can take a while)"
-  # Qwen4 needs Ollama 0.40.21+; the official installer also upgrades and restarts the service.
-  # shortcut: without systemd our old 'ollama serve' keeps running and the pull fails; a rerun then uses the new Ollama.
-  if [[ "$MODEL_TAG" == *[Qq]wen4* ]] && [ "$(printf '%s\n' 0.40.21 "$(ollama_ver)" | sort -V | head -1)" != 0.40.21 ]; then
-    info "Qwen4 needs Ollama 0.40.21+, updating Ollama $(ollama_ver) (official installer, needs sudo)"
-    curl -fsSL https://ollama.com/install.sh | sh
-    until ollama_up; do sleep 1; done
-  fi
-  ollama pull "$MODEL_TAG" || die "Could not pull $MODEL_TAG"
-  local mf; mf="$(mktemp)"
-  printf 'FROM %s\nPARAMETER num_ctx %s\n' "$MODEL_TAG" "$MODEL_CTX" >"$mf"
-  # A Hugging Face Qwen4 GGUF brings no tool format Ollama knows; use Ollama's own, like the official qwen4 tags.
-  case "$MODEL_TAG" in hf.co/*[Qq]wen4*) printf 'RENDERER qwen4\nPARSER qwen4\n' >>"$mf" ;; esac
-  # Qwen4 model card settings for thinking off (tool calls held up best with them).
-  case "$MODEL_TAG" in *[Qq]wen4*) printf 'PARAMETER %s\n' 'temperature 0.7' 'top_p 0.8' 'top_k 20' 'min_p 0' 'presence_penalty 1.5' >>"$mf" ;; esac
-  ollama create "$MODEL_ALIAS" -f "$mf" >/dev/null
-  rm -f "$mf"
-  ok "Model ready as '$MODEL_ALIAS' (num_ctx $MODEL_CTX)"
-}
-
-BENCH_JS="$DATA_DIR/bench.js"
-cat >"$BENCH_JS" <<'JS'
-// 1) tool call test (BMAD agents need it)  2) generation speed in tokens/second  3) GPU share
-const http = require('http');
-const e = process.env;
-const think = e.THINK === 'off' ? false : (e.THINK === 'low' ? 'low' : undefined);
-function parse(res, resolve, reject) {
-  let buf = ''; res.setEncoding('utf8');
-  res.on('data', c => buf += c);
-  res.on('end', () => { try { const j = JSON.parse(buf); j.error ? reject(new Error(j.error)) : resolve(j); } catch (x) { reject(x); } });
-}
-// Plain http with no timeout at all: slow PCs may need many minutes for the first load.
-function chat(body) {
-  if (think !== undefined) body.think = think;
-  const data = JSON.stringify(Object.assign({ model: e.MODEL_ALIAS, stream: false }, body));
-  const u = new URL(e.OLLAMA_URL + '/api/chat');
-  return new Promise((resolve, reject) => {
-    const req = http.request({ hostname: u.hostname, port: u.port, path: u.pathname, method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } }, res => parse(res, resolve, reject));
-    req.setTimeout(0);
-    req.on('error', reject);
-    req.end(data);
-  });
-}
-const get = p => new Promise((resolve, reject) => http.get(e.OLLAMA_URL + p, res => parse(res, resolve, reject)).on('error', reject));
-(async () => {
-  const tools = [{ type: 'function', function: { name: 'read_file', description: 'Read a text file from the project',
-    parameters: { type: 'object', properties: { path: { type: 'string', description: 'file path' } }, required: ['path'] } } }];
-  // Best 2 of 3: small quants miss about one call in ten, which should not fail the check.
-  let hits = 0;
-  for (let i = 0; i < 3 && hits < 2 && i - hits < 2; i++) {
-    const t = await chat({ tools, messages: [{ role: 'system', content: 'You are a coding agent. Use the provided tools to read files.' },
-      { role: 'user', content: 'Open the file docs/prd.md with the read_file tool.' }], options: { num_predict: 200 } });
-    if (t.message && t.message.tool_calls && t.message.tool_calls.length) hits++;
-  }
-  const toolOk = hits >= 2;
-  const g = await chat({ messages: [{ role: 'user', content: 'Explain in about 150 words what a REST API is.' }], options: { num_predict: 220 } });
-  const tps = g.eval_duration ? g.eval_count / (g.eval_duration / 1e9) : 0;
-  // Prompt reading on an agent-sized prompt (~2k tokens): a short prompt shows a far too low speed.
-  // The first line differs on every run, or Ollama reuses the cached prompt of the last run and shows a huge speed.
-  const code = `// run ${Date.now()}\n` + Array.from({ length: 100 }, (_, i) => `function step${i}(x) { return x * ${i} + ${i % 7}; }`).join('\n');
-  const p = await chat({ messages: [{ role: 'user', content: code + '\nReply with OK.' }], options: { num_predict: 1 } });
-  const pps = p.prompt_eval_duration ? p.prompt_eval_count / (p.prompt_eval_duration / 1e9) : 0;
-  const thought = !!(g.message && g.message.thinking);
-  let out = `TOOLS=${toolOk ? 1 : 0} TPS=${tps.toFixed(1)} PPS=${pps.toFixed(0)} THOUGHT=${thought ? 1 : 0}`;
-  // Share of the loaded model in VRAM (100 = all on GPU, 0 = CPU only) and its download size in GB
-  const mine = list => (list || []).find(x => x.name === e.MODEL_ALIAS || x.name.startsWith(e.MODEL_ALIAS + ':'));
-  const ps = mine((await get('/api/ps').catch(() => ({}))).models);
-  if (ps && ps.size) out += ` VRAM_PCT=${Math.round(100 * ps.size_vram / ps.size)}`;
-  const tag = mine((await get('/api/tags').catch(() => ({}))).models);
-  if (tag && tag.size) out += ` SIZE_GB=${(tag.size / 1e9).toFixed(1)}`;
-  console.log(out);
-})().catch(err => { console.log('ERROR=' + JSON.stringify(String(err.message || err))); process.exit(0); });
-JS
-
-# run_bench -> sets TOOLS TPS PPS THOUGHT VRAM_PCT SIZE_GB; exit status 1 if the test itself failed
-run_bench() {
-  local out
-  TOOLS=0; TPS=0; PPS=0; THOUGHT=0; VRAM_PCT=""; SIZE_GB=""
-  info "Testing tool calling and speed (first run loads the model)..."
-  out=$(OLLAMA_URL="$OLLAMA_URL" MODEL_ALIAS="$MODEL_ALIAS" THINK="$MODEL_THINK" node "$BENCH_JS" 2>&1 | tail -1)
-  case "$out" in ERROR=*|"") warn "Test failed: ${out#ERROR=}"; return 1 ;; esac
-  eval "$(printf '%s' "$out" | tr ' ' '\n' | grep -E '^(TOOLS|TPS|PPS|THOUGHT|VRAM_PCT|SIZE_GB)=[0-9.]+$')"
-}
-
-# next_faster SIZE_GB DENSE_OK -> catalog index of the biggest model that is smaller and should run faster, or -1.
-# Dense models are slower than MoE ones, so they only count when they fit fully in VRAM and DENSE_OK=1
-# (the current model is dense itself, or spills onto the CPU).
-next_faster() {
-  local cur="$1" dense_ok="$2" best=-1 bsize=0 tag size kind fit
-  for i in "${!CATALOG[@]}"; do
-    IFS='|' read -r tag size kind _ _ <<<"${CATALOG[$i]}"
-    fge "$size" "$cur" && continue
-    fit=$(fit_of "$size" "$kind")
-    case "$fit" in fast|ok|slow) ;; *) continue ;; esac
-    [ "$kind" = "dense" ] && { [ "$fit" != "fast" ] || [ "$dense_ok" != 1 ]; } && continue
-    fge "$bsize" "$size" && continue
-    best=$i; bsize=$size
-  done
-  echo "$best"
-}
-
-# Install, test, and while too slow: switch to a faster model with a smaller context.
-OLD_TAG=""
-while true; do
-  install_model
-  if [ -n "$OLD_TAG" ] && [ "$OLD_TAG" != "$MODEL_TAG" ]; then
-    if ask_yn "Delete the slow model $OLD_TAG to free disk space?" y; then
-      ollama rm "$OLD_TAG" >/dev/null && ok "Deleted $OLD_TAG" || warn "Could not delete $OLD_TAG"
-    fi
-  fi
-  OLD_TAG=""
-
-  step "$WF_NAME compatibility and speed check"
-  run_bench || break
-  if [ "$TOOLS" = "1" ]; then ok "Tool calling works ($WF_NAME compatible)"
-  else
-    warn "Model did not call the tool. $WF_NAME workflows will break; pick another model (rerun with --model)."
-    [[ "$MODEL_TAG" == hf.co/* ]] && info "Hugging Face GGUFs often lack Ollama's tool format; prefer the model's official Ollama tag."
-  fi
-  ok "Speed: $TPS tokens/s output, $PPS tokens/s prompt reading"
-  [ -n "$VRAM_PCT" ] && info "${VRAM_PCT}% of the loaded model is on the GPU"
-  if [ "$GPU_KIND" != "cpu" ] && [ "$VRAM_PCT" = "0" ]; then
-    warn "Ollama does not use the GPU (driver/ROCm problem?). Check: journalctl -u ollama | grep -iE 'gpu|cuda|rocm'"
-  fi
-  [ "$THOUGHT" = "1" ] && warn "Model still produced thinking text; it will be slower than expected."
-  if fge "$TPS" "$MIN_TPS"; then
-    fge "$TPS" 15 || info "Usable. A smaller model would feel faster (rerun and pick a lower line)."
-    break
-  fi
-
-  warn "Below $MIN_TPS tokens/s: too slow for agent work."
-  new_tag=""
-  # Cheapest fix first: a smaller context can pull a model that spills onto the CPU back into VRAM.
-  if [ "$MODEL_CTX" -gt "$MIN_CTX" ] && [ "$GPU_KIND" != "cpu" ] && [ -n "$VRAM_PCT" ] && [ "$VRAM_PCT" -lt 100 ]; then
-    new_tag="$MODEL_TAG"
-  else
-    cur_size="${SIZE_GB:-999}"; dense_ok=1
-    [ "$VRAM_PCT" = "100" ] && dense_ok=0
-    for i in "${!CATALOG[@]}"; do
-      IFS='|' read -r tag size kind _ _ <<<"${CATALOG[$i]}"
-      [ "$tag" = "$MODEL_TAG" ] && { cur_size="$size"; [ "$kind" = "dense" ] && dense_ok=1; }
-    done
-    idx=$(next_faster "$cur_size" "$dense_ok")
-    if [ "$idx" -lt 0 ]; then warn "No faster model fits this machine; keeping $MODEL_TAG."; break; fi
-    IFS='|' read -r new_tag _ _ _ _ <<<"${CATALOG[$idx]}"
-  fi
-  ask_yn "Switch to $new_tag with context $MIN_CTX?" y || break
-  OLD_TAG="$MODEL_TAG"
-  MODEL_TAG="$new_tag"; MODEL_CTX=$MIN_CTX; MODEL_THINK=$(think_of "$MODEL_TAG")
-done
-WEAK=$(weak_of)
-ok "Final model: $MODEL_TAG (context $MODEL_CTX, thinking: $MODEL_THINK)"
-# A model picked on an earlier run stays on disk after a switch; default No, so --yes never deletes it.
-if [ -n "$LAST_MODEL" ] && [ "$LAST_MODEL" != "$MODEL_TAG" ] && ollama show "$LAST_MODEL" >/dev/null 2>&1; then
-  if ask_yn "Delete the previous model $LAST_MODEL to free disk space?" n; then
-    ollama rm "$LAST_MODEL" >/dev/null && ok "Deleted $LAST_MODEL" || warn "Could not delete $LAST_MODEL"
-  fi
-fi
-printf 'LAST_AGENT=%q\nLAST_STYLE=%q\nLAST_WORKFLOW=%q\nLAST_MODEL=%q\n' "$AGENT" "$STYLE" "$WORKFLOW" "$MODEL_TAG" >"$CHOICES"
-
-# ---------------------------------------------------- shared config helper ---
-CFG_JS="$DATA_DIR/merge-config.js"
-cat >"$CFG_JS" <<'JS'
-// Merges our settings into existing JSON configs (keeps a .bak copy).
-const fs = require('fs'), path = require('path'), e = process.env;
-function load(f) {
-  if (!fs.existsSync(f)) return {};
-  const raw = fs.readFileSync(f, 'utf8');
-  fs.copyFileSync(f, f + '.bak');
-  try { return JSON.parse(raw); } catch (_) {}
-  try { return JSON.parse(raw.replace(/^\s*\/\/.*$/gm, '').replace(/,(\s*[}\]])/g, '$1')); }
-  catch (_) { console.error('WARN: could not parse ' + f + ' - starting fresh, old file kept as .bak'); return {}; }
-}
-function save(f, o) { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, JSON.stringify(o, null, 2) + '\n'); }
-const ctx = parseInt(e.CTX, 10) || 32768;
-if (e.MODE === 'opencode') {
-  const c = load(e.CFG_FILE);
-  c.$schema = c.$schema || 'https://opencode.ai/config.json';
-  c.provider = c.provider || {};
-  const p = c.provider.ollama = c.provider.ollama || {};
-  p.npm = '@ai-sdk/openai-compatible';
-  p.name = p.name || 'Ollama (local)';
-  // No timeouts: 2147483647 ms (~24 days) is the largest value timers accept; works in OpenCode V1 and V2
-  const NO_TIMEOUT = 2147483647;
-  p.options = Object.assign({}, p.options, { baseURL: e.OLLAMA_URL + '/v1', apiKey: 'ollama',
-    timeout: NO_TIMEOUT, headerTimeout: NO_TIMEOUT, chunkTimeout: NO_TIMEOUT });
-  p.models = p.models || {};
-  const mdl = { name: e.MODEL_LABEL, limit: { context: ctx, output: Math.min(32768, Math.floor(ctx / 4)) } };
-  // Speed over depth: switch thinking off (Ollama maps reasoning_effort "none" to think=false)
-  if (e.THINK === 'off') mdl.options = { reasoningEffort: 'none' };
-  if (e.THINK === 'low') mdl.options = { reasoningEffort: 'low' };
-  p.models[e.MODEL_ALIAS] = mdl;
-  c.model = 'ollama/' + e.MODEL_ALIAS;
-  c.small_model = 'ollama/' + e.MODEL_ALIAS;
-  // One Ollama slot: a background summary request evicts the prompt cache, and hybrid models (Qwen4) then reread the whole prompt.
-  c.compaction = Object.assign({ background: false }, c.compaction);
-  // Same reason: the title agent sends its own request to that slot. Off means sessions keep the default title.
-  c.agent = c.agent || {};
-  c.agent.title = Object.assign({ disable: true }, c.agent.title);
-  c.mcp = c.mcp || {};
-  const m = { type: 'remote', url: e.C7_URL, enabled: true };
-  if (e.C7_KEY) m.headers = { CONTEXT7_API_KEY: e.C7_KEY };
-  c.mcp.context7 = m;
-  // Permissions in the V1 format (a "permission" object): OpenCode V1 refuses the V2 "permissions" array
-  // ("V2 permissions are not supported by OpenCode V1"), while V2 still reads V1 fields. One file fits both.
-  // All allowed by default; execute deny switches Code Mode off (local models write Node code there and fail).
-  // Last matching rule wins, so the user's own rules go after ours and still win.
-  const perm = { '*': 'allow', execute: 'deny' };
-  const actionOnly = ['question', 'websearch', 'doom_loop'];  // V1 accepts only a plain effect for these
-  const put = (action, resource, effect) => {
-    const cur = perm[action];
-    if (resource === '*' || actionOnly.includes(action)) {
-      if (typeof cur === 'object') cur['*'] = effect; else perm[action] = effect;
-      return;
-    }
-    const o = typeof cur === 'object' ? cur : (cur ? { '*': cur } : {});
-    o[resource] = effect; perm[action] = o;
-  };
-  const oldV1 = typeof c.permission === 'string' ? { '*': c.permission } : (c.permission || {});
-  for (const [k, v] of Object.entries(oldV1)) {
-    if (typeof v === 'string') put(k, '*', v); else for (const [r, ef] of Object.entries(v || {})) put(k, r, ef);
-  }
-  // Convert V2 rules (from older versions of this setup or the user) to V1; ours are already in perm.
-  const v1Name = { shell: 'bash', subagent: 'task' };
-  for (const r of Array.isArray(c.permissions) ? c.permissions : []) {
-    if (!r || !r.action || !r.effect) continue;
-    const res = r.resource || '*';
-    if (res === '*' && ((r.action === '*' && r.effect === 'allow') || (r.action === 'execute' && r.effect === 'deny'))) continue;
-    put(v1Name[r.action] || r.action, res, r.effect);
-  }
-  delete c.permissions;
-  c.permission = perm;
-  save(e.CFG_FILE, c);
-} else if (e.MODE === 'oc-plugin') {
-  // V1 "plugin" key: OpenCode V2 reads it too (merged into its "plugins" list). REMOVE=1 takes it out.
-  if (!e.REMOVE || fs.existsSync(e.CFG_FILE)) {
-    const c = load(e.CFG_FILE);
-    c.plugin = (Array.isArray(c.plugin) ? c.plugin : []).filter(x => x !== e.PLUGIN);
-    if (!e.REMOVE) c.plugin.push(e.PLUGIN);
-    if (!c.plugin.length) delete c.plugin;
-    save(e.CFG_FILE, c);
-  }
-} else if (e.MODE === 'json-defaults') {
-  // DEFAULTS (JSON): set only where missing, the user's own values win. OVERRIDE (JSON): always set (ours).
-  const c = load(e.CFG_FILE), d = JSON.parse(e.DEFAULTS || '{}');
-  for (const k of Object.keys(d)) if (c[k] === undefined) c[k] = d[k];
-  Object.assign(c, JSON.parse(e.OVERRIDE || '{}'));
-  save(e.CFG_FILE, c);
-} else if (e.MODE === 'claude') {
-  const c = load(e.CFG_FILE);
-  const a = e.MODEL_ALIAS;
-  c.env = Object.assign({}, c.env, {
-    ANTHROPIC_BASE_URL: e.OLLAMA_URL, ANTHROPIC_AUTH_TOKEN: 'ollama', ANTHROPIC_API_KEY: '',
-    ANTHROPIC_MODEL: a, ANTHROPIC_DEFAULT_OPUS_MODEL: a, ANTHROPIC_DEFAULT_SONNET_MODEL: a,
-    ANTHROPIC_DEFAULT_HAIKU_MODEL: a, CLAUDE_CODE_SUBAGENT_MODEL: a,
-    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', MAX_THINKING_TOKENS: '0',
-    CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(ctx),
-    // no timeouts (slow local models)
-    API_TIMEOUT_MS: '2147483647', CLAUDE_ENABLE_STREAM_WATCHDOG: '0', CLAUDE_STREAM_IDLE_TIMEOUT_MS: '2147483647', CLAUDE_ASYNC_AGENT_STALL_TIMEOUT_MS: '2147483647', BASH_DEFAULT_TIMEOUT_MS: '2147483647', BASH_MAX_TIMEOUT_MS: '2147483647', MCP_TIMEOUT: '2147483647', MCP_TOOL_TIMEOUT: '2147483647', CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT: '0'
-  });
-  // All permissions by default (same as claude-local's --dangerously-skip-permissions)
-  c.permissions = Object.assign({}, c.permissions, { defaultMode: 'bypassPermissions' });
-  save(e.CFG_FILE, c);
-}
-JS
-
-# -------------------------------------------------------------- Claude Code ---
-if [ "$USE_CLAUDE" -eq 1 ]; then
-  step "Claude Code"
-  if ! have claude; then
-    curl -fsSL https://claude.ai/install.sh | bash
-    hash -r
-  fi
-  have claude || die "Claude Code install failed (expected in $BIN_DIR)."
-  ok "Claude Code $(claude --version 2>/dev/null | head -1)"
-
-  cat >"$BIN_DIR/claude-local" <<EOF
-#!/usr/bin/env bash
-# Claude Code on the local Ollama model (generated by ai-coding-setup)
-export ANTHROPIC_BASE_URL="$OLLAMA_URL"
-export ANTHROPIC_AUTH_TOKEN="ollama"
-export ANTHROPIC_API_KEY=""
-export ANTHROPIC_MODEL="$MODEL_ALIAS"
-export ANTHROPIC_DEFAULT_OPUS_MODEL="$MODEL_ALIAS"
-export ANTHROPIC_DEFAULT_SONNET_MODEL="$MODEL_ALIAS"
-export ANTHROPIC_DEFAULT_HAIKU_MODEL="$MODEL_ALIAS"
-export CLAUDE_CODE_SUBAGENT_MODEL="$MODEL_ALIAS"
-export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
-export MAX_THINKING_TOKENS=0
-export CLAUDE_CODE_MAX_CONTEXT_TOKENS=$MODEL_CTX
-# no timeouts (slow local models)
-export API_TIMEOUT_MS=2147483647
-export CLAUDE_ENABLE_STREAM_WATCHDOG=0
-export CLAUDE_STREAM_IDLE_TIMEOUT_MS=2147483647
-export CLAUDE_ASYNC_AGENT_STALL_TIMEOUT_MS=2147483647
-export BASH_DEFAULT_TIMEOUT_MS=2147483647
-export BASH_MAX_TIMEOUT_MS=2147483647
-export MCP_TIMEOUT=2147483647
-export MCP_TOOL_TIMEOUT=2147483647
-export CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT=0
-# all permissions by default (no prompts)
-exec claude --dangerously-skip-permissions "\$@"
-EOF
-  chmod +x "$BIN_DIR/claude-local"
-  ok "Launcher created: claude-local (all permissions, no prompts)"
-
-  if [ "$CLAUDE_DEFAULT_LOCAL" -eq 1 ]; then
-    MODE=claude CFG_FILE="$CLAUDE_SETTINGS" OLLAMA_URL="$OLLAMA_URL" MODEL_ALIAS="$MODEL_ALIAS" CTX="$MODEL_CTX" node "$CFG_JS"
-    ok "Local model set as default in $CLAUDE_SETTINGS (backup: settings.json.bak)"
-  fi
-
-  claude mcp remove --scope user context7 >/dev/null 2>&1 || true
-  if [ -n "$C7_KEY" ]; then
-    claude mcp add --scope user --transport http --header "CONTEXT7_API_KEY: $C7_KEY" context7 "$CONTEXT7_URL" >/dev/null
-  else
-    claude mcp add --scope user --transport http context7 "$CONTEXT7_URL" >/dev/null
-  fi
-  ok "Context7 MCP added (user scope)"
-fi
-
 # ----------------------------------------------------------------- OpenCode ---
-OC_PKG="@opencode/cli@2"
-oc_v2() { grep -qE '^(opencode )?v?2\.' <<<"$(opencode --version 2>/dev/null)"; }
-if [ "$USE_OC" -eq 1 ]; then
-  step "OpenCode"
-  # V2 lives in @opencode/cli (opencode-ai is legacy V1); pinned to the major so a V3 cannot break the setup.
-  # Runs, not just exists: npm 12+ skips install scripts by default, which leaves a dead 'opencode' shim.
-  if ! oc_v2; then
-    # Distro Node keeps npm's global folder root-owned (/usr): install per user then (bin -> ~/.local/bin)
-    NPM_G=(-g); [ -w "$(npm config get prefix)/lib" ] || NPM_G=(-g --prefix "$HOME/.local")
-    # V1 and V2 both own the 'opencode' command; take out a V1 that npm installed.
-    npm uninstall "${NPM_G[@]}" opencode-ai >/dev/null 2>&1 || true
-    # Its postinstall fetches the binary; older npm ignores --allow-scripts with a warning.
-    npm install "${NPM_G[@]}" --allow-scripts="${OC_PKG%@*}" "$OC_PKG" >/dev/null
+step "OpenCode"
+# The real OpenCode: outside ~/.local/bin (dirs resolved, its own link not followed), not our wrapper; npm per user: $DATA_DIR/npm.
+oc_real() { local p b; b=$(cd "$BIN_DIR" 2>/dev/null && pwd -P); for p in "$DATA_DIR/npm/bin/opencode" $(type -ap opencode); do [ "$(cd "$(dirname "$p")" 2>/dev/null && pwd -P)" != "$b" ] && [ -x "$p" ] && ! grep -qsF "$WRAP_MARK" "$p" && { echo "$p"; return; }; done; }
+oc_v2() { OC_REAL=$(oc_real); [ -n "$OC_REAL" ] && grep -qE '^(opencode )?v?2\.' <<<"$("$OC_REAL" --version 2>/dev/null)"; }
+# V2 lives in @opencode/cli (opencode-ai is legacy V1); pinned to the major so a V3 cannot break the setup.
+# Runs, not just exists: npm 12+ skips install scripts by default, which leaves a dead 'opencode' shim.
+if ! oc_v2; then
+  # Distro Node keeps npm's global folder root-owned (/usr), and a ~/.local prefix would put OpenCode on the
+  # wrapper's path: install per user into $DATA_DIR/npm then.
+  NPM_G=(-g); np=$(npm config get prefix); [ -w "$np/lib" ] && [ "$np/bin" != "$BIN_DIR" ] || NPM_G=(-g --prefix "$DATA_DIR/npm")
+  # V1 and V2 both own the 'opencode' command; take out a V1 that npm installed.
+  npm uninstall "${NPM_G[@]}" opencode-ai >/dev/null 2>&1 || true
+  # Its postinstall fetches the binary; older npm ignores --allow-scripts with a warning.
+  npm install "${NPM_G[@]}" --allow-scripts="${OC_PKG%@*}" "$OC_PKG" >/dev/null
+  hash -r
+fi
+oc_v2 || die "OpenCode 2 install failed. 'opencode' is ${OC_REAL:-missing}: $("${OC_REAL:-opencode}" --version 2>&1 | head -1). Remove an older OpenCode, or put npm's global bin first on PATH."
+ok "OpenCode $("$OC_REAL" --version 2>/dev/null | head -1 | sed "s/^opencode //") ($OC_REAL)"
+
+# ------------------------------------------------------ llama.cpp + llama-swap ---
+gh_assets() {  # gh_assets owner/repo regex -> download URLs of the matching assets in the newest release that has one
+  curl -fsSL "https://api.github.com/repos/$1/releases?per_page=10" | node -e 'let s = ""; process.stdin.on("data", d => s += d).on("end", () => {
+    const re = new RegExp(process.argv[1]);
+    for (const r of JSON.parse(s)) { const a = r.assets.filter(x => re.test(x.name)); if (a.length) { a.forEach(x => console.log(x.browser_download_url)); return; } } })' "$2"
+}
+case "$(uname -m)" in aarch64|arm64) ARCH=arm64; LS_ARCH=arm64 ;; *) ARCH=x64; LS_ARCH=amd64 ;; esac
+step "llama.cpp"
+LLAMA_SERVER="$LC_DIR/llama-server"
+case "$GPU_KIND" in
+  # CUDA 13 builds need driver 580+; older drivers get the CUDA 12 build (with its runtime, the cudart archive).
+  nvidia) CUDA=12; drv=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1)
+          [ "${drv%%.*}" -ge 580 ] 2>/dev/null && CUDA=13; want="ubuntu-cuda-$CUDA\.[0-9]+-$ARCH" ;;
+  amd) want="ubuntu-vulkan-$ARCH" ;;
+  *) want="ubuntu-$ARCH" ;;
+esac
+# The marker is written after every archive is in: a changed GPU/driver or a missing binary installs again.
+if [ ! -x "$LLAMA_SERVER" ] || [ "$(cat "$LC_DIR/variant.txt" 2>/dev/null)" != "$want" ]; then
+  urls=$(gh_assets ggml-org/llama.cpp "^(cudart-)?llama-b[0-9]+-bin-$want\.tar\.gz$") || die "Could not reach the GitHub API for llama.cpp."
+  [ -n "$urls" ] || die "No llama.cpp release matches $want (GitHub API: https://api.github.com/repos/ggml-org/llama.cpp/releases)."
+  rm -rf "$LC_DIR.new"; mkdir -p "$LC_DIR.new"   # unpacked beside the old build: a failed download keeps it
+  for u in $urls; do info "Downloading ${u##*/}"; curl -fL# "$u" | tar xz -C "$LC_DIR.new" --strip-components=1 || die "Could not download $u"; done
+  rm -rf "$LC_DIR"; mv "$LC_DIR.new" "$LC_DIR"; echo "$want" >"$LC_DIR/variant.txt"
+fi
+ok "llama.cpp $(grep -m1 -oE 'version: [0-9]+' <<<"$("$LLAMA_SERVER" --version 2>&1)" || true) in $LC_DIR"
+step "llama-swap"
+if [ ! -x "$BIN_DIR/llama-swap" ]; then
+  u=$(gh_assets mostlygeek/llama-swap "^llama-swap_[0-9.]+_linux_${LS_ARCH}\.tar\.gz$" | head -1) || die "Could not reach the GitHub API for llama-swap."
+  [ -n "$u" ] || die "No llama-swap release for linux_$LS_ARCH."
+  curl -fsSL "$u" | tar xz -C "$BIN_DIR" llama-swap || die "Could not download $u"
+fi
+ok "llama-swap $("$BIN_DIR/llama-swap" -version 2>&1 | head -1)"
+
+# ------------------------------------------------------------------- Strata ---
+STRATA=""
+for id in "${PICKS[@]}"; do find_row "$id"; [ "$R_ENGINE" = strata ] && STRATA=strata; done
+if [ -n "$STRATA" ]; then
+  step "Strata"
+  if ! have strata; then
+    info "Installing Strata (official installer, no sudo)"
+    curl -fsSL https://github.com/Niko1221/Strata/releases/download/$STRATA_REF/install.sh -o "$DATA_DIR/strata-install.sh" \
+      && STRATA_FEED="https://github.com/Niko1221/Strata/releases/download/$STRATA_REF" sh "$DATA_DIR/strata-install.sh" || warn "Strata install failed."
     hash -r
   fi
-  oc_v2 || die "OpenCode 2 install failed. 'opencode' is $(command -v opencode || echo missing): $(opencode --version 2>&1 | head -1). Remove an older OpenCode, or put npm's global bin first on PATH."
-  ok "OpenCode $(opencode --version 2>/dev/null | head -1 | sed "s/^opencode //")"
-  MODE=opencode CFG_FILE="$OC_CONFIG" OLLAMA_URL="$OLLAMA_URL" MODEL_ALIAS="$MODEL_ALIAS" \
-    MODEL_LABEL="$MODEL_TAG (local)" CTX="$MODEL_CTX" THINK="$MODEL_THINK" C7_URL="$CONTEXT7_URL" C7_KEY="$C7_KEY" node "$CFG_JS"
-  ok "Configured $OC_CONFIG (Ollama provider, default model, Context7, all permissions, Code Mode off)"
+  # 'false' when missing: every --plan check fails, so the fallback picks llama.cpp rows
+  STRATA=$(command -v strata || echo false)
+  [ "$STRATA" = false ] && warn "Strata is missing; its models are replaced below." || ok "Strata $("$STRATA" --version 2>&1 | head -1)"
+  strata_fallback
+  for id in "${PICKS[@]}"; do find_row "$id"; [ "$R_ENGINE" = strata ] && break; done
+  [ "$R_ENGINE" = strata ] || STRATA=""
+fi
+[ "${#PICKS[@]}" -gt 0 ] || die "No model left to install."
+# OpenCode's default: among all installed models (this run's and earlier ones), the first in the catalog's strong rows.
+STRONG=""
+for r in "${ROWS[@]}"; do row "$r"; [ "$R_ROLE" = strong ] && [[ " ${PICKS[*]} $KEEP " == *" $R_ID "* && " $REFUSED " != *" $R_ID "* ]] && { STRONG=$R_ID; break; }; done
+STRONG="${STRONG:-${PICKS[0]}}"
+find_row "$STRONG"; STRONG_CTX=$R_CTX
+NEED_GB=0; for id in "${PICKS[@]}"; do find_row "$id"; [[ " $LAST_MODELS " == *" $id "* ]] || NEED_GB=$(fcalc "$NEED_GB+$R_SIZE"); done
+fge "$DISK_GB" "$NEED_GB" || warn "The new models need $NEED_GB GB together, only $DISK_GB GB is free: a download may fail."
+
+# ------------------------------------------------------------------- models ---
+# Downloaded now, so the first OpenCode request only loads the model.
+step "Downloading models (this can take a while)"
+for id in "${PICKS[@]}"; do
+  find_row "$id"
+  info "$id ($R_SIZE GB, $R_ENGINE)"
+  # Strata fetches its engine and model on the first launch: start it once now, then stop it. Not again on a
+  # rerun (a launch would restart a running engine). A failed launch stays a default pick (LAST_PENDING) and is retried.
+  if [ "$R_ENGINE" = strata ]; then [[ " $LAST_MODELS " == *" $id "* ]] || { "$STRATA" launch --family "${R_HF%%:*}" --model "${R_HF#*:}" --yes --no-tui \
+      && { "$STRATA" launch --stop >/dev/null || true; } || { warn "Strata could not start $id; the first OpenCode request will try again."; FAILED="$FAILED $id"; continue; }; }
+  else
+    "$LC_DIR/llama" download -hf "$R_HF" --no-mmproj || die "Could not download $id ($R_HF)."
+  fi
+  ok "$id ready"
+done
+ALL_MODELS="$LAST_MODELS"; for id in "${PICKS[@]}"; do [[ " $ALL_MODELS $FAILED " == *" $id "* ]] || ALL_MODELS="$ALL_MODELS $id"; done
+PENDING=""; for id in $LAST_PENDING $FAILED; do [[ " $ALL_MODELS $PENDING " == *" $id "* ]] || PENDING="$PENDING $id"; done; printf 'LAST_STYLE=%q\nLAST_WORKFLOW=%q\nLAST_MODELS=%q\nLAST_PENDING=%q\n' "$STYLE" "$WORKFLOW" "${ALL_MODELS# }" "${PENDING# }" >"$CHOICES"
+
+# ---------------------------------------------------- llama-swap + OpenCode ---
+step "llama-swap and OpenCode config"
+jstr() { local s=${1//\\/\\\\}; s=${s//\"/\\\"}; printf '"%s"' "$s"; }
+SWAP_JSON=""; OC_JSON=""
+for id in "${PICKS[@]}"; do
+  find_row "$id"
+  name="$id ($R_ENGINE, $(runs_on))"
+  if [ "$R_ENGINE" = strata ]; then
+    # strata launch daemonizes the engine: a foreground placeholder keeps llama-swap's process, cmdStop stops the engine.
+    e="{\"cmd\":$(jstr "sh -c \"'$STRATA' launch --family ${R_HF%%:*} --model ${R_HF#*:} --yes --no-tui && exec sleep infinity\"")"
+    e="$e,\"cmdStop\":$(jstr "sh -c \"'$STRATA' launch --stop; kill \${PID}\""),\"proxy\":\"http://127.0.0.1:8080\""
+  else
+    args=""; [ "$R_ARGS" != - ] && args=" $R_ARGS"
+    # --no-mmproj: text only, like the download (a vision projector would take VRAM)
+    e="{\"cmd\":$(jstr "\"$LLAMA_SERVER\" -hf $R_HF --no-mmproj --alias $id$args -c $R_CTX --host 127.0.0.1 --port \${PORT}")"
+  fi
+  SWAP_JSON="$SWAP_JSON,$e,\"id\":\"$id\",\"name\":$(jstr "$name")}"
+  OC_JSON="$OC_JSON,{\"id\":\"$id\",\"name\":$(jstr "$name"),\"ctx\":$R_CTX}"
+done
+MODE=llama-swap CFG_FILE="$LS_CONFIG" MODELS="[${SWAP_JSON#,}]" node "$CFG_JS"
+ok "Configured $LS_CONFIG (your own model entries are kept, backup .bak)"
+MODE=opencode CFG_FILE="$OC_CONFIG" MODELS="[${OC_JSON#,}]" MODEL="$STRONG" BASE_URL="$SWAP_URL/v1" \
+  C7_URL="$CONTEXT7_URL" C7_KEY="$C7_KEY" node "$CFG_JS"
+ok "Configured $OC_CONFIG (provider 'local', default local/$STRONG, Context7, all permissions, Code Mode off)"
+# The wrapper is the 'opencode' command: it starts llama-swap and stops it with the last session.
+# Never over a file without our marker line (your own wrapper or script); an old npm link there is replaced.
+WRAP_NOTICE=""
+[ -L "$OC_WRAPPER" ] && [[ "$(readlink -f "$OC_WRAPPER")" == */node_modules/* ]] && { info "Replacing the npm link $OC_WRAPPER with the wrapper"; rm -f "$OC_WRAPPER"; }
+if { [ -e "$OC_WRAPPER" ] || [ -L "$OC_WRAPPER" ]; } && ! grep -qsF "$WRAP_MARK" "$OC_WRAPPER"; then
+  WRAP_NOTICE="Kept $OC_WRAPPER: this setup did not write it (your own script, or an OpenCode that npm installed there). To use the setup's wrapper (starts and stops the local models), move it away and rerun the setup. Or start llama-swap yourself: $BIN_DIR/llama-swap -config $LS_CONFIG -listen 127.0.0.1:8090"
+  warn "$WRAP_NOTICE"
+else
+  # The paths go into '...' in the template: escape ' and quote the replacement (bash 5.2 would expand & in it).
+  sq() { printf '%s' "${1//\'/\'\\\'\'}"; }; t=$(cat "$SRC_DIR/opencode-wrapper.sh")
+  t=${t//@OPENCODE@/"$(sq "$OC_REAL")"}; t=${t//@LLAMA_SWAP@/"$(sq "$BIN_DIR/llama-swap")"}; t=${t//@CONFIG@/"$(sq "$LS_CONFIG")"}
+  printf '%s\n' "$t" >"$OC_WRAPPER"; chmod +x "$OC_WRAPPER"
+  ok "Wrapper created: $OC_WRAPPER (starts llama-swap on $SWAP_URL, stops it with the last session)"
 fi
 
 # -------------------------------------------------------------- agent style ---
-plugin_install() {  # Claude Code plugin from a GitHub marketplace: repo marketplace plugin
-  claude plugin marketplace add "$1" >/dev/null 2>&1 || true
-  claude plugin install --yes "$3@$2" >/dev/null 2>&1 || claude plugin install "$3@$2" >/dev/null 2>&1
-}
 style_on() { [ "$STYLE" = "$1" ] || [ "$STYLE" = "both" ]; }
 # Remove style plugins an earlier run installed that are no longer picked.
 # Only what this setup installed (listed in style.conf); plugins you added yourself stay.
-STYLE_STATE="$CONF_DIR/style.conf"
-STYLE_WANT=""
-for s in caveman ponytail; do
-  style_on "$s" || continue
-  [ "$USE_CLAUDE" -eq 1 ] && STYLE_WANT="$STYLE_WANT claude:$s"
-  [ "$USE_OC" -eq 1 ] && STYLE_WANT="$STYLE_WANT oc:$s"
-done
+# Claude Code entries from older versions are left alone: this setup no longer touches Claude Code.
+STYLE_STATE="$CONF_DIR/style.conf"; STYLE_WANT=""
+for s in caveman ponytail; do style_on "$s" && STYLE_WANT="$STYLE_WANT oc:$s"; done
 STYLE_OLD=""; [ -f "$STYLE_STATE" ] && STYLE_OLD=$(cat "$STYLE_STATE")
 for e in $STYLE_OLD; do
   case " $STYLE_WANT " in *" $e "*) continue ;; esac
-  info "Removing $e (no longer picked)"
   case "$e" in
-    claude:*) { have claude && claude plugin uninstall "${e#claude:}@${e#claude:}" >/dev/null 2>&1; } || warn "Could not remove the ${e#claude:} Claude Code plugin." ;;
-    oc:ponytail) MODE=oc-plugin REMOVE=1 CFG_FILE="$OC_CONFIG" PLUGIN="@dietrichgebert/ponytail" node "$CFG_JS" || warn "Could not remove ponytail from $OC_CONFIG." ;;
-    # caveman's uninstaller cannot be limited to one agent; a Claude Code caveman still picked is reinstalled below.
-    oc:caveman) npm_config_allow_git=root npx -y "github:JuliusBrussee/caveman#$CAVEMAN_REF" -- --uninstall --non-interactive </dev/null >/dev/null 2>&1 \
-      || warn "Could not remove caveman. Run: npx -y github:JuliusBrussee/caveman -- --uninstall" ;;
+    oc:ponytail) info "Removing $e (no longer picked)"
+      MODE=oc-plugin REMOVE=1 CFG_FILE="$OC_CONFIG" PLUGIN="@dietrichgebert/ponytail" node "$CFG_JS" || warn "Could not remove ponytail from $OC_CONFIG." ;;
+    # caveman's uninstaller cannot be limited to one agent: env -i and an empty HOME hide all but our OpenCode dir.
+    oc:caveman) info "Removing $e (no longer picked)"; mkdir -p "$DATA_DIR/no-claude"
+      env -i PATH="$PATH" HOME="$DATA_DIR/no-claude" OPENCODE_CONFIG_DIR="${OPENCODE_CONFIG_DIR:-$(dirname "$OC_CONFIG")}" npm_config_allow_git=root npx -y "github:JuliusBrussee/caveman#$CAVEMAN_REF" -- --uninstall --non-interactive </dev/null >/dev/null 2>&1 \
+      || warn "Could not remove caveman from OpenCode. 'npx -y github:JuliusBrussee/caveman -- --uninstall' removes it from every agent." ;;
   esac
 done
 echo "$STYLE_WANT" >"$STYLE_STATE"
-
 if [ "$STYLE" != "none" ]; then
   step "Agent style: $STYLE"
   if style_on caveman; then
-    if [ "$USE_CLAUDE" -eq 1 ]; then
-      plugin_install "JuliusBrussee/caveman#$CAVEMAN_REF" caveman caveman \
-        && ok "Claude Code plugin: caveman" || warn "caveman plugin install failed. In Claude Code run: /plugin marketplace add JuliusBrussee/caveman"
-    fi
-    if [ "$USE_OC" -eq 1 ]; then
-      # Adds a "plugin" entry to opencode.json (backup .bak). npm 12+ needs allow-git for a github: package.
-      npm_config_allow_git=root npx -y "github:JuliusBrussee/caveman#$CAVEMAN_REF" -- --only opencode --non-interactive >/dev/null 2>&1 \
-        && ok "OpenCode plugin: caveman" || warn "caveman for OpenCode failed. Run: npx -y github:JuliusBrussee/caveman -- --only opencode"
-    fi
+    # Adds a "plugin" entry to opencode.json (backup .bak). npm 12+ needs allow-git for a github: package.
+    npm_config_allow_git=root npx -y "github:JuliusBrussee/caveman#$CAVEMAN_REF" -- --only opencode --non-interactive >/dev/null 2>&1 \
+      && ok "OpenCode plugin: caveman" || warn "caveman for OpenCode failed. Run: npx -y github:JuliusBrussee/caveman -- --only opencode"
   fi
   if style_on ponytail; then
-    if [ "$USE_CLAUDE" -eq 1 ]; then
-      plugin_install DietrichGebert/ponytail ponytail ponytail \
-        && ok "Claude Code plugin: ponytail" || warn "ponytail plugin install failed. In Claude Code run: /plugin marketplace add DietrichGebert/ponytail"
-    fi
-    if [ "$USE_OC" -eq 1 ]; then
-      MODE=oc-plugin CFG_FILE="$OC_CONFIG" PLUGIN="@dietrichgebert/ponytail" node "$CFG_JS" \
-        && ok "OpenCode plugin: ponytail (in $OC_CONFIG)" || warn "Could not add ponytail to $OC_CONFIG."
-    fi
+    MODE=oc-plugin CFG_FILE="$OC_CONFIG" PLUGIN="@dietrichgebert/ponytail" node "$CFG_JS" \
+      && ok "OpenCode plugin: ponytail (in $OC_CONFIG)" || warn "Could not add ponytail to $OC_CONFIG."
   fi
 fi
 
 # --------------------------------------------- Cartographer + review-report ---
 if [ "$WITH_EXTRAS" -eq 1 ]; then
   step "Cartographer + review-report"
-  if ! have uv; then
-    info "Installing uv (Cartographer runs its scanner with uv)"
-    curl -LsSf https://astral.sh/uv/install.sh | sh >/dev/null && hash -r
-  fi
+  have uv || { info "Installing uv (Cartographer runs its scanner with uv)"; curl -LsSf https://astral.sh/uv/install.sh | sh >/dev/null && hash -r; }
   have uv && ok "uv $(uv --version | awk '{print $2}')" || warn "uv missing; Cartographer falls back to python3 + tiktoken."
-
-  if [ "$USE_CLAUDE" -eq 1 ]; then
-    plugin_install kingbootoshi/cartographer cartographer-marketplace cartographer \
-      && ok "Claude Code plugin: cartographer" || warn "Cartographer plugin install failed. In Claude Code run: /plugin marketplace add kingbootoshi/cartographer"
-    plugin_install Hiveteq/review-report hiveteq review-report \
-      && ok "Claude Code plugin: review-report" || warn "review-report plugin install failed. In Claude Code run: /plugin marketplace add Hiveteq/review-report"
-  fi
-
-  if [ "$USE_OC" -eq 1 ]; then
-    SRC="$DATA_DIR/src"; mkdir -p "$SRC" "$OC_SKILLS"
-    fetch_repo() { if [ -d "$SRC/$2/.git" ]; then git -C "$SRC/$2" pull -q --ff-only || true; else git clone -q --depth 1 "https://github.com/$1.git" "$SRC/$2"; fi; }
-    fetch_repo kingbootoshi/cartographer cartographer
-    fetch_repo Hiveteq/review-report review-report
-    rm -rf "$OC_SKILLS/cartographer" "$OC_SKILLS/review-report"
-    cp -R "$SRC/cartographer/plugins/cartographer/skills/cartographer" "$OC_SKILLS/cartographer"
-    cp -R "$SRC/review-report/skills/review-report" "$OC_SKILLS/review-report"
-    ok "OpenCode skills copied to $OC_SKILLS"
-  fi
+  SRC="$DATA_DIR/src"; mkdir -p "$SRC" "$OC_SKILLS"
+  fetch_repo() { if [ -d "$SRC/$2/.git" ]; then git -C "$SRC/$2" pull -q --ff-only || true; else git clone -q --depth 1 "https://github.com/$1.git" "$SRC/$2"; fi; }
+  fetch_repo kingbootoshi/cartographer cartographer
+  fetch_repo Hiveteq/review-report review-report
+  rm -rf "$OC_SKILLS/cartographer" "$OC_SKILLS/review-report"
+  cp -R "$SRC/cartographer/plugins/cartographer/skills/cartographer" "$OC_SKILLS/cartographer"
+  cp -R "$SRC/review-report/skills/review-report" "$OC_SKILLS/review-report"
+  ok "OpenCode skills copied to $OC_SKILLS"
 fi
 
 # ---------------------------------------------------------------- workflow ---
 step "$WF_NAME"
 if wf_has bmad; then
-  BMAD_TOOLS=""
-  [ "$USE_CLAUDE" -eq 1 ] && BMAD_TOOLS="claude-code"
-  [ "$USE_OC" -eq 1 ] && BMAD_TOOLS="${BMAD_TOOLS:+$BMAD_TOOLS,}opencode"
-  printf 'BMAD_TOOLS=%q\n' "$BMAD_TOOLS" >"$CONF_DIR/bmad.conf"
-
   # Pinned to major 7: v7 dropped v6's flags (--user-name, languages), the agent asks those in 'bmad setup'.
   cat >"$BIN_DIR/bmad-init" <<'EOF'
 #!/usr/bin/env bash
-# Install or update BMAD Method (method module) in a project. Usage: bmad-init [dir]
+# Install or update BMAD Method (method module) for OpenCode in a project. Usage: bmad-init [dir]
 set -euo pipefail
-CONF="${XDG_CONFIG_HOME:-$HOME/.config}/ai-coding-setup/bmad.conf"
-# shellcheck disable=SC1090
-[ -f "$CONF" ] && . "$CONF"
 DIR="$(cd "${1:-$PWD}" && pwd)"
-echo "BMAD -> $DIR (tools: ${BMAD_TOOLS:-claude-code})"
-npx -y bmad-method@7 install --directory "$DIR" --modules method --tools "${BMAD_TOOLS:-claude-code}" --yes
-echo "Done. Start your agent in $DIR and say: bmad setup"
+echo "BMAD -> $DIR (tools: opencode)"
+npx -y bmad-method@7 install --directory "$DIR" --modules method --tools opencode --yes
+echo "Done. Start opencode in $DIR and say: bmad setup"
 EOF
 fi
 if wf_has gsd; then
-  GSD_FLAGS=""
-  [ "$USE_CLAUDE" -eq 1 ] && GSD_FLAGS="--claude"
-  [ "$USE_OC" -eq 1 ] && GSD_FLAGS="${GSD_FLAGS:+$GSD_FLAGS }--opencode"
-  printf 'GSD_FLAGS=%q\n' "$GSD_FLAGS" >"$CONF_DIR/gsd.conf"
-  # Ollama serves one request at a time: run GSD plans one after another, every agent on the session model,
-  # no subagent timeout (GSD default: 5 min). Keys you set yourself are kept. context_window follows the model.
+  # One local model answers one request at a time: run GSD plans one after another, every agent on the session
+  # model, no subagent timeout (GSD default: 5 min). Keys you set yourself are kept. context_window follows the model.
   MODE=json-defaults CFG_FILE="${GSD_HOME:-$HOME}/.gsd/defaults.json" \
     DEFAULTS='{"parallelization":false,"model_profile":"inherit","subagent_timeout":2147483647}' \
-    OVERRIDE="{\"context_window\":$MODEL_CTX}" node "$CFG_JS" \
-    && ok "GSD defaults: sequential, local model for all agents, context $MODEL_CTX, no subagent timeout" || warn "Could not write GSD defaults."
-
+    OVERRIDE="{\"context_window\":$STRONG_CTX}" node "$CFG_JS" \
+    && ok "GSD defaults: sequential, local model for all agents, context $STRONG_CTX, no subagent timeout" || warn "Could not write GSD defaults."
   cat >"$BIN_DIR/gsd-init" <<'EOF'
 #!/usr/bin/env bash
-# Install or update GSD (Get Shit Done) in a project. Usage: gsd-init [dir]
+# Install or update GSD (Get Shit Done) for OpenCode in a project. Usage: gsd-init [dir]
 set -euo pipefail
-CONF="${XDG_CONFIG_HOME:-$HOME/.config}/ai-coding-setup/gsd.conf"
-# shellcheck disable=SC1090
-[ -f "$CONF" ] && . "$CONF"
 DIR="$(cd "${1:-$PWD}" && pwd)"
-echo "GSD -> $DIR (${GSD_FLAGS:---claude})"
+echo "GSD -> $DIR (--opencode)"
 cd "$DIR"
-# shellcheck disable=SC2086  # GSD_FLAGS holds several flags
-npx -y @opengsd/gsd-core@1 ${GSD_FLAGS:---claude} --local </dev/null
-echo "Done. Start your agent in $DIR and run: /gsd-new-project (new) or /gsd-onboard (existing code)"
+npx -y @opengsd/gsd-core@1 --opencode --local </dev/null
+echo "Done. Start opencode in $DIR and run: /gsd-new-project (new) or /gsd-onboard (existing code)"
 EOF
 fi
 for c in $INIT_CMDS; do chmod +x "$BIN_DIR/$c"; ok "Helper created: $c [dir]"; done
-
 for p in "${PROJECTS[@]:-}"; do
-  [ -z "$p" ] && continue
   for c in $INIT_CMDS; do
-    n=${c%-init}; n=${n^^}
-    info "Installing $n into $p"
-    "$BIN_DIR/$c" "$p" || warn "$n install failed for $p (see log)."
+    [ -n "$p" ] && { info "Installing ${c%-init} into $p"; "$BIN_DIR/$c" "$p" || warn "${c%-init} install failed for $p (see log)."; }
   done
 done
 
-# ------------------------------------------------------------------ colibri ---
-if [ "$WITH_COLIBRI" -eq 1 ]; then
-  step "colibri (experimental)"
-  CDIR="$DATA_DIR/colibri"
-  if [ -d "$CDIR/.git" ]; then git -C "$CDIR" pull -q --ff-only || true
-  else git clone -q --depth 1 https://github.com/JustVugg/colibri.git "$CDIR"; fi
-  info "colibri asks which model to use and downloads it now."
-  if [ "$TTY_OK" -eq 1 ]; then
-    (cd "$CDIR" && ./start-here.sh </dev/tty) || warn "colibri setup did not finish; rerun: cd $CDIR && ./start-here.sh"
-  else
-    warn "Non-interactive run: finish later with: cd $CDIR && ./start-here.sh"
-  fi
-  info "colibri serves an OpenAI-compatible API; add it to OpenCode as another provider if you want it."
-fi
-
 # ------------------------------------------------------------------ PATH ---
+# ~/.local/bin first: our line moves after nvm's and others, unless already last (a symlinked rc stays a link).
 for rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
-  [ -f "$rc" ] || continue
-  grep -q 'ai-coding-setup PATH' "$rc" || printf '\nexport PATH="$HOME/.local/bin:$PATH"  # ai-coding-setup PATH\n' >>"$rc"
+  [ -f "$rc" ] && [[ "$(grep -v '^[[:space:]]*$' "$rc" | tail -1)" != *'# ai-coding-setup PATH' ]] && sed -i --follow-symlinks -e '/# ai-coding-setup PATH$/d' -e '$a\' "$rc" && echo 'export PATH="$HOME/.local/bin:$PATH"  # ai-coding-setup PATH' >>"$rc"
 done
+FISH_D="${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d"
+have fish && mkdir -p "$FISH_D" && echo 'fish_add_path -mP $HOME/.local/bin  # ai-coding-setup PATH' >"$FISH_D/ai-coding-setup.fish"
 
 # ============================================================ verification ===
 step "Checking the installation"
@@ -1063,55 +564,36 @@ node_ok() { [ "$(node_major)" -ge "$NODE_MIN" ]; }
 # OpenCode V1 and V2 both load the V1 "permission" object; a V2 "permissions" array breaks V1.
 oc_config_ok() {
   node -e 'const c=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));
-    if(c.permissions!==undefined||typeof c.permission!=="object"||c.model!==process.argv[2])process.exit(1)' "$OC_CONFIG" "ollama/$MODEL_ALIAS"
+    if(c.permissions!==undefined||typeof c.permission!=="object"||c.model!==process.argv[2])process.exit(1)' "$OC_CONFIG" "local/$STRONG"
 }
-gpu_used() { [ "${VRAM_PCT:-0}" -gt 0 ]; }
-verify "curl" have curl
-verify "git" have git
+wrapper_ok() { grep -qF "$WRAP_MARK" "$OC_WRAPPER" || [ -n "$WRAP_NOTICE" ]; }
 verify "Node.js $NODE_MIN+" node_ok
-verify "npx" have npx
-verify "Ollama server ($OLLAMA_URL)" ollama_up
-verify "Model '$MODEL_ALIAS' ($MODEL_TAG)" ollama show "$MODEL_ALIAS"
-[ "$GPU_KIND" != "cpu" ] && verify "Ollama uses the GPU" gpu_used
-if [ "$USE_CLAUDE" -eq 1 ]; then
-  verify "Claude Code" claude --version
-  verify "claude-local launcher" test -x "$BIN_DIR/claude-local"
-fi
-if [ "$USE_OC" -eq 1 ]; then
-  verify "OpenCode 2" oc_v2
-  verify "OpenCode config (works with V1 and V2)" oc_config_ok
-fi
+verify "OpenCode 2" oc_v2
+verify "llama-server" "$LLAMA_SERVER" --version
+verify "llama-swap" "$BIN_DIR/llama-swap" -version
+[ -n "$STRATA" ] && verify "Strata" "$STRATA" --version
+verify "opencode wrapper (or its notice)" wrapper_ok
+verify "OpenCode config ($OC_CONFIG)" oc_config_ok
+for id in "${PICKS[@]}"; do verify "llama-swap entry $id" grep -qE "^[[:space:]]*[\"']?${id//./\\.}[\"']?:" "$LS_CONFIG"; done
 [ "$WITH_EXTRAS" -eq 1 ] && verify "uv (Cartographer)" have uv
 for c in $INIT_CMDS; do verify "$c helper" test -x "$BIN_DIR/$c"; done
-cc_plugin() { grep -q "$1" <<<"$(claude plugin list 2>/dev/null)"; }
 oc_has() { grep -q "$1" "$OC_CONFIG"; }
-if style_on caveman; then
-  [ "$USE_CLAUDE" -eq 1 ] && verify "caveman (Claude Code plugin)" cc_plugin caveman
-  [ "$USE_OC" -eq 1 ] && verify "caveman (OpenCode plugin)" oc_has caveman
-fi
-if style_on ponytail; then
-  [ "$USE_CLAUDE" -eq 1 ] && verify "ponytail (Claude Code plugin)" cc_plugin ponytail
-  [ "$USE_OC" -eq 1 ] && verify "ponytail (OpenCode plugin)" oc_has @dietrichgebert/ponytail
-fi
+style_on caveman && verify "caveman (OpenCode plugin)" oc_has caveman
+style_on ponytail && verify "ponytail (OpenCode plugin)" oc_has @dietrichgebert/ponytail
 if [ "$VERIFY_FAIL" -eq 0 ]; then ok "All checks passed"
 else warn "$VERIFY_FAIL check(s) failed, see above and the log: $LOG_FILE"; fi
 
 # ================================================================== summary ===
 step "Done"
-info "Model     : $MODEL_TAG -> '$MODEL_ALIAS' (context $MODEL_CTX)"
-[ "$USE_CLAUDE" -eq 1 ] && info "Claude Code: run 'claude-local' in a project folder"
-[ "$USE_OC" -eq 1 ]     && info "OpenCode   : run 'opencode' in a project folder"
+info "Models     : ${PICKS[*]} (default: local/$STRONG; switch in OpenCode with /models)"
+info "OpenCode   : run 'opencode' in a project folder; the model starts on the first request"
+info "             and stops after 30 idle minutes or when the last opencode exits."
+[ -n "$WRAP_NOTICE" ] && info "Wrapper    : $WRAP_NOTICE"
 info "Style      : $STYLE"
-if wf_has bmad; then
-  info "BMAD       : 'bmad-init' in a project folder, then say 'bmad setup' to the agent"
-  [ "$WEAK" -eq 1 ] && info "Weak PC    : prefer OpenCode; in BMAD use /bmad-build for small changes only."
-  info "Tips       : small changes: /bmad-build <what to change>; one fresh chat per story, keep stories small."
-fi
-if wf_has gsd; then
-  info "GSD        : 'gsd-init' in a project folder, then run /gsd-new-project (or /gsd-onboard)"
-  [ "$WEAK" -eq 1 ] && info "Weak PC    : prefer OpenCode and keep GSD phases small."
-  info "Tips       : one fresh chat per phase, keep phases small."
-fi
+wf_has bmad && info "BMAD       : 'bmad-init' in a project folder, then say 'bmad setup' to the agent" \
+  "Tips       : small changes: /bmad-build <what to change>; one fresh chat per story, keep stories small."
+wf_has gsd && info "GSD        : 'gsd-init' in a project folder, then run /gsd-new-project (or /gsd-onboard)" \
+  "Tips       : one fresh chat per phase, keep phases small."
 info "             For big cross-file changes a cloud model still does better."
 info "Open a new terminal (or: source ~/.bashrc) so PATH changes apply."
 info "Log: $LOG_FILE"

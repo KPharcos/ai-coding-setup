@@ -1,0 +1,6 @@
+# BMAD Method framework: installed locally (npx bmad-method@7 install -m method -t claude-code -y);
+# its output folder _bmad-output/ is committed.
+_bmad/
+.claude/skills/bmad*/
+.claude/skills/bmod-*/
+skills-lock.json

@@ -1,100 +1,111 @@
 # Local AI coding setup
 
-One installer per OS. It sets up a local model plus a free coding agent, ready for BMAD or GSD.
+One installer per OS. It sets up local models behind **llama-swap** and the free coding agent **OpenCode**,
+ready for BMAD or GSD.
 
 | | Windows 10/11 | Linux |
 |---|---|---|
 | Start | double-click `setup.cmd` | `bash setup.sh` |
 | Preview only | `setup.cmd -DryRun` | `bash setup.sh --dry-run` |
 | No questions | `setup.cmd -Yes` | `bash setup.sh --yes` |
-| Pick the stack | `setup.cmd -Agent opencode -Style ponytail -Workflow gsd` | `bash setup.sh --agent opencode --style ponytail --workflow gsd` |
+| Pick the stack | `setup.cmd -Style ponytail -Workflow gsd -Model qwen3.5-9b-q4` | `bash setup.sh --style ponytail --workflow gsd --model qwen3.5-9b-q4` |
+| Only CPU models | `setup.cmd -Mode cpu` | `bash setup.sh --mode cpu` |
 
-The installer asks three choices (Enter = default, the lightest option):
+The installer asks three choices (Enter = default):
 
 | Choice | Options | Default |
 |---|---|---|
-| Coding agent | Claude Code, OpenCode, both | both (OpenCode on weak PCs) |
 | Agent style | **caveman** (short replies, fewer output tokens), **ponytail** (smallest code change), both, none | caveman |
 | Workflow | **BMAD Method** (step by step), **GSD** - Get Shit Done (parallel subagents), both | BMAD |
+| Models | one or more numbers (or ids) from the list it prints | the recommended strong + fast pair |
 
-On a rerun, your last picks are the defaults (also with `--yes` / `-Yes`), the model included, so nothing new
-is downloaded; flags still override them.
+On a rerun your last picks are the defaults (also with `--yes` / `-Yes`), so nothing new is downloaded;
+flags still override them. A rerun only **adds** models, it never removes one.
 
 Why these defaults: on a local model, generating output is the slow part, and caveman cuts it.
-GSD runs subagents in parallel with big contexts; Ollama here serves one request at a time, so they queue.
+GSD runs subagents in parallel with big contexts; a local model serves one request at a time, so they queue.
+
+It installs only OpenCode and what OpenCode needs. It does not install or touch Ollama, Claude Code or Copilot,
+and it never uninstalls what an earlier version of this setup installed (an old Ollama keeps running until you
+remove it yourself).
 
 ## What it does
 
-1. **Detects hardware** (RAM, NVIDIA/AMD VRAM, free disk) and picks the **fastest model that
-   still works with BMAD** (tool calling + 32k-64k context). Thinking is off or minimal everywhere.
+1. **Detects hardware**: RAM, NVIDIA VRAM (`nvidia-smi`), AMD VRAM, free disk. An NVIDIA card without a working
+   driver counts as CPU only (warning printed). `--simulate RAM,VRAM[,DISK]` fakes it for testing.
+2. **Shows the model catalog** [`models.tsv`](models.tsv) for this machine. Each row is a model for one hardware
+   band: `gpu` (all on the GPU), `hybrid` (GPU + RAM, MoE experts in RAM) or `cpu`, with its role (`strong` =
+   the default agent model, `fast` = a smaller second model), engine, minimum VRAM and RAM, size and context.
+   The order is the priority: the first fitting strong row and the first fitting fast row are recommended.
+   A row whose files do not fit on the disk is shown as `disk` and skipped. If nothing fits, the smallest
+   row is shown as "does not fit" and the setup stops. `--model id,id` picks rows directly (an unknown id
+   lists the valid ones), `--mode gpu|cpu|hybrid` offers one kind only.
 
-   | Model | Size | Thinking | Typical pick |
-   |---|---|---|---|
-   | `qwen3-coder-next` | ~52 GB | none | 128 GB RAM, no big GPU |
-   | `hf.co/bartowski/Qwen4-35B-A3B-GGUF:IQ3_XXS` | 28.8 GB | off | 8-16 GB GPU + 32 GB RAM (3-bit Qwen4; uses ~22 GB, it reads its n-gram tables from disk) |
-   | `qwen3-coder:30b` | 19 GB | none | 24 GB GPU, or 32-64 GB RAM without a GPU |
-   | `qwen3.6:35b` | 24 GB | off | manual choice |
-   | `qwen4:35b-a3b` | 37 GB | off | manual choice (uses ~27 GB, slower than the 3-bit below) |
-   | `qwen3.8:27b` | 18 GB | off | manual choice (dense, GPU only) |
-   | `gpt-oss:20b` | 14 GB | low | 16 GB RAM + 8 GB GPU |
-   | `qwen3.5:9b` | 6.6 GB | off | 8-12 GB GPU |
-   | `granite4:tiny-h` | 4.2 GB | none | weak PC: 16-24 GB RAM, no GPU |
-   | `granite4:micro-h` | 1.9 GB | none | 8-12 GB RAM, `/bmad-build` only |
+   | Typical machine | Recommended |
+   |---|---|
+   | 8 GB NVIDIA + 32 GB RAM | `qwen4-35b-a3b-compact` (Strata) + `qwen3.5-9b-q4` |
+   | 24 GB GPU + 32 GB RAM | `qwen4-35b-a3b-balanced` (Strata) + `qwen3.8-27b-q4` |
+   | 16 GB RAM, no GPU | `qwen3.5-9b-cpu` + `granite-4.0-h-tiny` |
+   | 64 GB RAM, no GPU | `qwen3-coder-next` + `qwen3-coder-30b-cpu` |
+   | 4 GB RAM | `qwen3.5-2b` + `qwen3.5-0.8b` (only small, single-file tasks) |
 
-   A model that fits fully in VRAM wins over a bigger one split onto the CPU (speed first).
-   You can accept the pick, choose another number, or type any Ollama tag.
-
-   **GPU driver check** first: an NVIDIA card needs driver 550+ (570+ for cards older than RTX 20xx;
-   Windows 551.61+), an AMD card the amdgpu/ROCm v7 driver. If the driver is missing or too old it prints
-   the install command for your distro (or the download page on Windows), and asks whether to go on
-   with CPU only; the model is then sized for the CPU. Install the driver, reboot and rerun for GPU speed.
-2. Installs **Ollama**, tunes it for speed (flash attention, q8 KV cache, model kept loaded, one slot),
-   pulls the model and creates the alias **`local-coder`** with a fixed context. On a rerun with the same
-   settings it skips this (Linux: no sudo prompt, no service restart, the loaded model stays).
-   Then a **BMAD check** runs: does the model call tools, how many tokens/s does it make, and how much
-   of it sits on the GPU. **Under 10 tokens/s it switches automatically** (asks first, `--yes` accepts):
-   first the same model with a 32k context (if it spills out of VRAM), then the next faster model that fits,
-   always with 32k context, until it is fast enough or nothing faster fits. The slow model can be
-   deleted to free disk (default yes). It also warns if the model does not call tools or Ollama ignores the GPU.
-   On weak machines it suggests OpenCode (Claude Code's own prompt needs 64k+ context).
-3. Installs **Claude Code** and/or **OpenCode**, points them at `local-coder` and switches thinking off.
-   - Claude Code: `claude-local` launcher (plain `claude` keeps the Anthropic login, unless you choose otherwise).
-   - OpenCode: **V2** from npm `@opencode/cli@2` (V1 `opencode-ai` is legacy; an npm-installed V1 is replaced).
-     Config in `~/.config/opencode/opencode.json` (existing settings are kept, `.bak` backup).
-   - **All permissions by default**, no prompts: `claude-local` runs with `--dangerously-skip-permissions`
-     (and `defaultMode: bypassPermissions` if local is your default); OpenCode gets an allow-all rule.
-     Your own OpenCode rules stay after it and still win.
-   - OpenCode permissions are written in the **V1 format** (`"permission": {...}`), which OpenCode V1 and V2
-     both read. The V2 `permissions` array made V1 fail with "V2 permissions are not supported by OpenCode V1";
-     rerunning the setup converts an existing array (yours too) to the V1 format.
-   - OpenCode **Code Mode is off** (`execute` denied): local models write Node code there (`import fs`)
-     and fail with "Cannot import ... isn't available in Code Mode". Tools are called directly instead.
-4. **No timeouts** anywhere, slow PCs may take as long as they need:
-   Ollama (`OLLAMA_LOAD_TIMEOUT=0`, `OLLAMA_KEEP_ALIVE=-1`), OpenCode (request, header and SSE chunk
-   timeouts at the maximum, about 24 days), Claude Code (API, stream idle, subagent, Bash and MCP timeouts).
-   Note: a command that never ends (e.g. a dev server) is not stopped by the agent either; press Esc / Ctrl+C.
-5. Adds the **Context7** MCP server (API key optional; typing it is not shown).
-6. Installs the **agent style** you picked:
-   - caveman (pinned to release `v5.1.0`, normal level): Claude Code plugin `caveman@caveman`; for OpenCode the
-     caveman installer (`npx github:JuliusBrussee/caveman#v5.1.0 -- --only opencode`), which adds a `plugin`
-     entry to `opencode.json`.
-   - ponytail: Claude Code plugin `ponytail@ponytail`; for OpenCode a `plugin` entry `@dietrichgebert/ponytail`
-     (the V1 key, which OpenCode V2 reads too).
+3. Installs **OpenCode V2** from npm (`@opencode/cli@2`; an npm-installed V1 `opencode-ai` is replaced).
+4. Installs **llama.cpp** (newest release build: CUDA for NVIDIA, Vulkan for AMD, CPU otherwise) into
+   `~/.local/share/ai-coding-setup/llama.cpp` (Windows: `%LOCALAPPDATA%\ai-coding-setup\llama.cpp`) and
+   **llama-swap** into `~/.local/bin`. llama-swap is skipped when already there; llama.cpp is installed again
+   only when the build variant changes (new GPU or driver) or an earlier download did not finish.
+5. Installs **Strata** with its official installer (pinned to release `v0.2.36`), only when a Strata row is
+   picked. Strata's own `--plan` check runs first; if it refuses the machine, the next fitting strong row is used
+   instead.
+6. **Downloads the picked models** now (llama.cpp: `llama download -hf ...` into the Hugging Face cache;
+   Strata: one launch and stop), so the first request only loads the model. A Strata model whose launch fails is
+   remembered as pending, not as installed: it stays a default pick (and the default model) on the next run,
+   which launches it again until a launch works (the first OpenCode request also tries). A failing stop after a
+   good launch does not count as a failure.
+7. **Writes the configs**, keeping what you have (`.bak` backups). A config file that cannot be parsed is
+   copied to `<file>.invalid` (a warning names it) before the setup starts it fresh; later merges do not touch
+   that copy.
+   - `~/.config/llama-swap/config.yaml`: one entry per picked model; your own entries stay byte for byte
+     (line endings and BOM too). An entry of yours named like a catalog id is kept and used, with a warning.
+     `globalTTL: 1800` unloads an idle model after 30 minutes, `healthCheckTimeout: 600` gives a first start time.
+   - `~/.config/opencode/opencode.json`: a provider `local` (llama-swap at `http://127.0.0.1:8090/v1`) with
+     every picked model as `local/<id>`; the strong pick is the default model and the small model (one model
+     slot, so no swapping mid-session). Your own keys and providers are kept. Background compaction and the
+     title agent are off (they would queue behind the main request). Context7 MCP is added. The `ollama` provider
+     an older version of this setup wrote (only the model `local-coder`) is removed; any other `ollama` provider stays.
+   - **All permissions by default**, in the V1 format (`"permission": {...}`) that OpenCode V1 and V2 both
+     read; your own rules stay after it and still win. **Code Mode is off** (`execute` denied): local models
+     write Node code there and fail.
+   - **No timeouts** on model requests (OpenCode request, header and chunk timeouts at the maximum).
+8. Writes the **`opencode` wrapper** in `~/.local/bin` (Windows: `opencode.cmd`), first on PATH. It starts
+   llama-swap on `127.0.0.1:8090` when the first OpenCode session starts and unloads the model and stops
+   llama-swap when the last one ends. A session started while the last one is stopping gets a fresh llama-swap:
+   on Linux the stopping session waits (up to 5 s) until llama-swap is gone; on Windows starting and stopping share
+   one gate (a named mutex), so the new session waits until the old one has stopped llama-swap. A file there without the line `# ai-coding-setup wrapper` (your own wrapper or a
+   symlink) is never overwritten; the setup prints how to switch instead. Only an old npm link (a symlink into a
+   `node_modules` folder) is replaced by the wrapper. On Linux the line
+   `export PATH="$HOME/.local/bin:$PATH"  # ai-coding-setup PATH` is moved to the end of an existing `~/.bashrc`
+   and `~/.zshrc` on every run, after PATH lines added since (nvm's, for one); a file that already ends with it
+   is left untouched; fish gets
+   `fish/conf.d/ai-coding-setup.fish`.
+9. Installs the **agent style** you picked, for OpenCode:
+   - caveman (pinned to release `v5.1.0`): the caveman installer adds a `plugin` entry to `opencode.json`.
+   - ponytail: a `plugin` entry `@dietrichgebert/ponytail`.
    - Rerun with another style: the style plugins the setup installed earlier and you no longer pick are removed
-     (it remembers them in `style.conf` / `style.txt`). Plugins you installed yourself are left alone.
-7. Installs **Cartographer** and **review-report** (Claude Code plugins; skill folders for OpenCode).
-8. Creates the **workflow helper** (both with `--workflow both`), and optionally runs it for the projects you name:
-   - BMAD: **`bmad-init [dir]`** installs BMAD Method v7 (method module) into a project; name and languages are asked by `bmad setup`.
-   - GSD: **`gsd-init [dir]`** installs GSD (`@opengsd/gsd-core@1`) into the project's `.claude/` and/or `.opencode/`.
-     GSD needs Node 24+, so the setup installs that instead of 22. It also saves GSD defaults in
-     `~/.gsd/defaults.json` for a local model: sequential execution (`parallelization: false`, Ollama serves one
-     request at a time), `model_profile: inherit` (all agents use the local model) and no subagent timeout
-     (GSD's default is 5 minutes). Keys you set yourself are kept. `context_window` is set to the model's real
-     context on every run (GSD assumes 200k otherwise).
-9. Linux only, optional: **colibri** (huge MoE models streamed from disk; experimental, slow).
-10. **Checks the installation** at the end: git, Node 22+ (24+ for GSD), Ollama server, the model, GPU use,
-   Claude Code, OpenCode and its config, uv, the style plugins, bmad-init or gsd-init. Each line says ok or FAILED.
-   System packages (curl, git, python3, zstd) are checked and installed at the start.
+     (remembered in `style.conf` / `style.txt`). Plugins you installed yourself are left alone. caveman's
+     uninstaller cannot be limited to one agent, so it runs with an empty home folder and sees only OpenCode's
+     config folder (your `OPENCODE_CONFIG_DIR` if set, on Windows else `XDG_CONFIG_HOME\opencode`, where the
+     caveman installer put it): Claude Code, Codex, Copilot and other agents keep their caveman. If that fails,
+     the setup warns; `npx -y github:JuliusBrussee/caveman -- --uninstall` would remove it from every agent.
+10. Installs **Cartographer** and **review-report** as OpenCode skills (plus `uv` to run Cartographer).
+11. Creates the **workflow helper** (both with `--workflow both`), and optionally runs it for the projects you name:
+   - BMAD: **`bmad-init [dir]`** installs BMAD Method v7 (method module, OpenCode) into a project.
+   - GSD: **`gsd-init [dir]`** installs GSD (`@opengsd/gsd-core@1`) into the project's `.opencode/`.
+     GSD needs Node 24+. It also saves GSD defaults in `~/.gsd/defaults.json` for a local model: sequential
+     execution (`parallelization: false`), `model_profile: inherit` and no subagent timeout. Keys you set
+     yourself are kept; `context_window` follows the strong model.
+12. **Checks the installation** at the end: Node, OpenCode 2, llama-server, llama-swap, Strata (if used), the
+   wrapper, the OpenCode config, one llama-swap entry per model, the helpers and the style plugins.
 
 ## Daily use
 
@@ -103,7 +114,7 @@ BMAD:
 ```
 cd my-project
 bmad-init                 # once per project
-claude-local              # or: opencode
+opencode
 > bmad setup
 ```
 
@@ -114,7 +125,7 @@ GSD:
 ```
 cd my-project
 gsd-init                  # once per project
-claude-local              # or: opencode
+opencode
 > /gsd-new-project        # or /gsd-onboard for existing code
 ```
 
@@ -124,20 +135,23 @@ For large cross-file changes a cloud model still does better.
 ## Checks for changes
 
 `bash tests/check.sh` runs fast checks without installing anything: syntax and shellcheck, the PowerShell
-parser (if `pwsh` is on PATH), the config merger, the question and rerun logic, style plugin removal and the
-model memory (through `--dry-run`, for both scripts).
+parser (if `pwsh` is on PATH), the model catalog, the config merger (llama-swap entries kept and added,
+OpenCode providers kept), the question and rerun logic, style plugin removal, the model picks for typical
+machines (through `--dry-run`, for both scripts), the Strata fallback and the `opencode` wrapper (with fakes).
 
 GitHub Actions (`.github/workflows/check.yml`) runs the same checks on Linux, and on Windows it parses
-`setup.ps1` with Windows PowerShell 5.1 and runs its dry run, including model memory.
+`setup.ps1` with Windows PowerShell 5.1 and runs its dry run with simulated hardware.
 
-`bash tests/smoke.sh` (network, about 30 s, no sudo) installs what the setup installs from npm into a temp
-folder and runs it: `bmad-init`, `gsd-init`, OpenCode and the config the setup writes. GitHub Actions
-(`.github/workflows/smoke.yml`) runs it every Monday on the newest Node and npm, so an upstream release that
-breaks the setup shows up even when nothing here changed. BMAD, GSD and OpenCode are pinned to their major
-version; a new major is a deliberate upgrade: bump the pin, run the smoke test.
+`bash tests/smoke.sh` (network, about a minute, no sudo, no models) installs what the setup installs from npm
+into a temp folder and runs it: `bmad-init`, `gsd-init`, OpenCode and the config the setup writes (OpenCode must
+list the `local/<id>` models). GitHub Actions (`.github/workflows/smoke.yml`) runs it every Monday on the newest
+Node and npm. BMAD, GSD and OpenCode are pinned to their major version; a new major is a deliberate upgrade:
+bump the pin, run the smoke test.
 
 ## Requirements
 
-- Windows: winget (App Installer), normal user account (UAC prompts may appear).
-- Linux: sudo for Ollama and system packages; apt, dnf, pacman or zypper.
+- Windows: winget (App Installer), normal user account.
+- Linux: curl, git, tar, flock (the setup installs missing ones with sudo: apt, dnf, pacman or zypper).
+  Node.js comes from nvm, everything else installs per user.
+- Disk: the model sizes in the list plus 3 GB.
 - Logs: `%LOCALAPPDATA%\ai-coding-setup\` or `~/.local/share/ai-coding-setup/`.
